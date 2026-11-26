@@ -87,29 +87,31 @@ def files(
     found: dict[str, str] = {}
     for name in sorted(path.text for path in contributed if path.text.startswith(base)):
         if name.rsplit("/", 1)[-1] == TEMPLATE:
-            raise OverlayError(f"{name} is named only {TEMPLATE}, so it gives a project no path, {NOTHING}")
+            raise OverlayError(f"{shown(name)} is named only {TEMPLATE}, so it gives a project no path, {NOTHING}")
         path = name[len(base) :].removesuffix(TEMPLATE)
         if fastro_own(path):
             raise OverlayError(
-                f"{name} would give a project {path}, and fastro.toml, .fastro and what's under them are paths fastro "
-                f"writes itself, {NOTHING}"
+                f"{shown(name)} would give a project {shown(path)}, and fastro.toml, .fastro and what's under them are paths "
+                f"fastro writes itself, {NOTHING}"
             )
         if path in found:
-            raise OverlayError(f"{found[path]} and {name} would both give a project {path}, {NOTHING}")
+            raise OverlayError(f"{shown(found[path])} and {shown(name)} would both give a project {shown(path)}, {NOTHING}")
         found[path] = name
     for path, name in found.items():
         for above in parents(path):
             if above in found:
-                raise OverlayError(f"{name} and {found[above]} {_both(above)}")
+                raise OverlayError(f"{shown(name)} and {shown(found[above])} {_both(above)}")
     given: list[tuple[str, Change]] = []
     for path, name in found.items():
         if not name.endswith(TEMPLATE):
             given.append((name, Change("copy", path, source=name)))
             continue
         if file_kind(root / name, follow=False) == "symlink":
-            raise OverlayError(f"{name} is a symlink, and a project gets none from its source (1.10), {NOTHING}")
+            raise OverlayError(f"{shown(name)} is a symlink, and a project gets none from its source (1.10), {NOTHING}")
         if (reason := breaks_the_rule(root, name)) is not None:
-            raise OverlayError(f"{name} {reason}. fastro reads an overlay template only as a regular file inside the repo.")
+            raise OverlayError(
+                f"{shown(name)} {reason}. fastro reads an overlay template only as a regular file inside the repo."
+            )
         try:
             given.append((name, Change("write", path, templates.render(name, (root / name).read_bytes(), values))))
         except templates.TemplateError as error:
@@ -137,18 +139,18 @@ def check(
 
     def source(change: Change) -> str:
         if change.path in rendered:
-            return f"the wiring file {change.path}"
-        named = change.source or change.path
+            return f"the wiring file {shown(change.path)}"
+        named = shown(change.source or change.path)
         return f"{named} ({origins[change.path]})" if change.path in origins else named
 
     for name, change in overlay:
         if (other := others.get(change.path)) is not None:
-            raise OverlayError(f"{name} and {source(other)} would both give a project {change.path}, {NOTHING}")
+            raise OverlayError(f"{shown(name)} and {source(other)} would both give a project {shown(change.path)}, {NOTHING}")
         if (other := under.get(change.path)) is not None:
-            raise OverlayError(f"{source(other)} and {name} {_both(change.path)}")
+            raise OverlayError(f"{source(other)} and {shown(name)} {_both(change.path)}")
         for above in parents(change.path):
             if (other := others.get(above)) is not None:
-                raise OverlayError(f"{name} and {source(other)} {_both(above)}")
+                raise OverlayError(f"{shown(name)} and {source(other)} {_both(above)}")
     for change in sorted(planned, key=lambda change: change.path):
         for above in parents(change.path):
             if (other := others.get(above)) is not None:
@@ -162,4 +164,4 @@ def parents(path: str) -> list[str]:
 
 
 def _both(path: str) -> str:
-    return f"would give a project both a file {path} and files under it, {NOTHING}"
+    return f"would give a project both a file {shown(path)} and files under it, {NOTHING}"

@@ -224,7 +224,14 @@ def test_a_tarball_python_s_tarfile_writes_in_pax_format_unpacks(tmp_path: Path)
         ),
         (_archive(_dir(TOP), _header(f"{TOP}/d/", b"5", 1) + bytes(512)), f"has '{TOP}/d/', a directory with a size, {NEVER}"),
         (_archive(_dir(TOP), _header(f"{TOP}/l", b"2", 1, "x") + bytes(512)), f"has '{TOP}/l', a symlink with a size, {NEVER}"),
-        (_archive(_dir(TOP), _header(f"{TOP}/\xff".encode("latin-1"))), "has a path that isn't UTF-8"),
+        (
+            _archive(_dir(TOP), _header(f"{TOP}/\xff".encode("latin-1"))),
+            f"has a path that isn't UTF-8, '{TOP}/\\xff', so fastro keeps none of it (1.10).",
+        ),
+        (
+            _archive(_dir(TOP), _header(f"{TOP}/é".encode() + b"\xff")),
+            f"has a path that isn't UTF-8, '{TOP}/é\\xff', so fastro keeps none of it (1.10).",
+        ),
         (
             _archive(_dir(TOP), _extended(_record("path", b"\xff")), _file(f"{TOP}/s")),
             f"has a pax extended header whose 'path' record isn't UTF-8, {NEVER}",
@@ -234,7 +241,10 @@ def test_a_tarball_python_s_tarfile_writes_in_pax_format_unpacks(tmp_path: Path)
             f"has a pax global header whose 'comment' record isn't UTF-8, {NEVER}",
         ),
         (_archive(_header(f"{TOP}/", b"5", fields={100: b"000644\t\0"})), "aren't octal digits"),
-        (_archive(_dir(TOP), _header(f"{TOP}/l", b"2", linkname=b"\xff")), "has a path that isn't UTF-8"),
+        (
+            _archive(_dir(TOP), _header(f"{TOP}/l", b"2", linkname=b"\xff")),
+            "has a path that isn't UTF-8, '\\xff', so fastro keeps none of it (1.10).",
+        ),
     ],
 )
 def test_a_header_git_archive_never_writes_is_refused(raw: bytes, message: str, tmp_path: Path) -> None:

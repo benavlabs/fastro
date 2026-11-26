@@ -190,6 +190,12 @@ def test_run_captured_runs_from_cwd_with_only_the_environment_given_and_returns_
     assert output == f"{tmp_path.resolve()}\ngiven none\nerr"
 
 
+def test_run_captured_shows_output_that_isn_t_utf_8_with_replacement_characters(tmp_path: Path) -> None:
+    script = "import sys; sys.stdout.buffer.write(b'caf\\xc3\\xa9 \\xff\\n'); sys.stderr.buffer.write(b'\\xfe!')"
+
+    assert runner.run_captured([sys.executable, "-c", script], tmp_path, {}) == (0, "café \ufffd\n\ufffd!")
+
+
 def test_run_captured_raises_when_the_program_can_t_be_started(tmp_path: Path) -> None:
     with pytest.raises(FileNotFoundError):
         runner.run_captured([str(tmp_path / "missing")], tmp_path, {})

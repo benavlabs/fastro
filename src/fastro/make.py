@@ -9,7 +9,7 @@ from typing import Any
 
 from fastro import templates
 from fastro.engine.blueprint import MODULE_GENERATOR, Blueprint, Generator, Param, param_value
-from fastro.engine.files import breaks_the_rule, file_kind
+from fastro.engine.files import breaks_the_rule, file_kind, shown
 from fastro.engine.resolve import Selection
 from fastro.engine.spec import SpecError
 from fastro.sync import Source
@@ -196,9 +196,9 @@ def usage(catalog: Blueprint | None, request: Request | None = None) -> list[str
     for flag, (param, setting) in flags(generator).items():
         if setting is False:
             continue
-        shown = f"{flag} / --no-{flag[2:]}" if setting else f"{flag} {param.type.upper()}"
+        flagged = f"{flag} / --no-{flag[2:]}" if setting else f"{flag} {param.type.upper()}"
         default = (flag if param.default else f"--no-{flag[2:]}") if setting else param.default
-        rows.append((shown, f"{param.help} (default: {default})".lstrip() if default != "" else param.help))
+        rows.append((flagged, f"{param.help} (default: {default})".lstrip() if default != "" else param.help))
     rows += [
         ("-o, --output-dir DIR", "Where to write the files. Defaults to the repo root."),
         ("-f, --force", "Replace a file that differs without asking."),
@@ -237,10 +237,10 @@ def render(root: Path, request: Request, tracked: Iterable[str], values: Mapping
     for template in sources:
         path = template[len(base) :].removesuffix(TEMPLATE) if template.endswith(TEMPLATE) else template[len(base) :]
         if path in found or path == "" or path.endswith("/"):
-            other = f" and {found[path].template}" if path in found else ""
-            raise Refused(f"{template}{other} would be written at the same path, so nothing was written.")
+            other = f" and {shown(found[path].template)}" if path in found else ""
+            raise Refused(f"{shown(template)}{other} would be written at the same path, so nothing was written.")
         if (reason := breaks_the_rule(root, template)) is not None:
-            raise Refused(f"{template} {reason}. fastro make reads templates only as regular files inside the repo.")
+            raise Refused(f"{shown(template)} {reason}. fastro make reads templates only as regular files inside the repo.")
         data = (root / template).read_bytes()
         if template.endswith(TEMPLATE):
             data = _rendered(template, data, values)
@@ -276,8 +276,10 @@ def check(output: Path, files: Iterable[File]) -> None:
             if kind is None:
                 break
             if kind == "symlink":
-                raise Refused(f"{current} is a symlink, and fastro make writes nothing through one.")
+                raise Refused(f"{shown(str(current))} is a symlink, and fastro make writes nothing through one.")
             if last and kind != "file":
-                raise Refused(f"{current} isn't a regular file, so fastro make won't replace it.")
+                raise Refused(f"{shown(str(current))} isn't a regular file, so fastro make won't replace it.")
             if not last and kind != "directory":
-                raise Refused(f"{current} isn't a directory, so fastro make can't write {file.path} under it.")
+                raise Refused(
+                    f"{shown(str(current))} isn't a directory, so fastro make can't write {shown(file.path)} under it."
+                )

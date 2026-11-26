@@ -82,8 +82,8 @@ def assemble(
         )
     if subst := marked(copied):
         raise Unbuildable(
-            f"{subst[0].text} has git's export-subst attribute set, so a tarball of the repo would expand its "
-            f"placeholders and a clone wouldn't. Remove export-subst for {subst[0].text} from .gitattributes."
+            f"{shown(subst[0].text)} has git's export-subst attribute set, so a tarball of the repo would expand its "
+            f"placeholders and a clone wouldn't. Remove export-subst for {shown(subst[0].text)} from .gitattributes."
         )
     rewrites: dict[str, tuple[Callable[[str, Blueprint, Selection], str], str]] = {
         in_python_root(catalog, "pyproject.toml"): (pyproject.rewrite, "deps"),
@@ -102,7 +102,7 @@ def assemble(
         try:
             text = rewrite[0](given, catalog, selection)
         except (pyproject.PyprojectError, envfile.EnvFileError) as error:
-            named = f"{from_overlay[change.path]}: " if change.path in from_overlay else ""
+            named = f"{shown(from_overlay[change.path])}: " if change.path in from_overlay else ""
             raise Unbuildable(f"{named}{error}") from None
         found[index] = Change("write", change.path, text)
     origins = {op.path: op.origin for op in made.ops if op.op in ("copy", "render") and op.path != python_root_lock(catalog)}

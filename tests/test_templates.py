@@ -8,13 +8,16 @@ from collections.abc import Iterator, Mapping
 
 import pytest
 
-from fastro.templates import TemplateError, render
+from fastro.templates import PYTHON_DIGITS, TemplateError, render
 
 MB10 = 10**7
 STRING = "a.txt.j2 doesn't render: '{op}' would give a string over 10 MB, the most fastro builds in a template (6.2)."
 ITEMS = (
     "a.txt.j2 doesn't render: '{op}' would give a list or tuple of more than 10,000,000 items, the most fastro builds "
     "in a template (6.2)."
+)
+NUMBER = (
+    "a.txt.j2 doesn't render: it has an integer of more than 4,300 digits, the most fastro reads or writes in a template (6.2)."
 )
 DIGITS = "a.txt.j2 doesn't render: '{op}' would give an integer of more than 4,300 digits, the most fastro writes out (6.2)."
 
@@ -182,7 +185,7 @@ def test_an_interpreter_set_below_4300_digits_still_renders_4300_and_keeps_its_s
 def test_an_interpreter_with_no_digit_limit_still_stops_at_4300_and_keeps_its_setting() -> None:
     sys.set_int_max_str_digits(0)
 
-    assert "Exceeds the limit (4300 digits)" in _refused("{{ n }}", {"n": 10**4300})
+    assert _refused("{{ n }}", {"n": 10**4300}) == NUMBER
     assert sys.get_int_max_str_digits() == 0
 
 
@@ -190,5 +193,129 @@ def test_an_interpreter_with_no_digit_limit_still_stops_at_4300_and_keeps_its_se
 def test_an_integer_literal_past_4300_digits_is_refused_whatever_the_interpreter_s_setting() -> None:
     sys.set_int_max_str_digits(0)
 
-    assert "Exceeds the limit (4300 digits)" in _refused("{{ " + "9" * 4301 + " }}")
+    assert _refused("{{ " + "9" * 4301 + " }}") == NUMBER
     assert sys.get_int_max_str_digits() == 0
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "{{ n }}",
+        "{{ n | string }}",
+        "{{ s | int }}",
+        "{{ s | int(7) }}",
+        "{{ (' ' ~ s ~ ' ') | int }}",
+        "{{ ('-' ~ s) | int }}",
+        "{{ u | int }}",
+        "{{ z | int(base=0) }}",
+        "{{ w | int(base=0) }}",
+        "{{ p | int }}",
+        "{{ c | int }}",
+        "{{ q | int }}",
+        "{{ ('\u3000' ~ s ~ '\u3000') | int }}",
+        "{{ s | int(base=36) }}",
+    ],
+)
+def test_an_integer_past_4300_digits_read_or_written_fails_with_fastro_s_own_message(text: str) -> None:
+    values = {
+        "n": 10**4300,
+        "s": "9" * 4301,
+        "u": "9_" * 4300 + "9",
+        "z": "0" * 4301,
+        "w": "1" + "0" * 4299 + "05",
+        "p": " " * 5000 + "9" * 4301,
+        "c": "9" * 4300 + "_" + "9" * 10,
+        "q": "9" * 4301 + " " * 5000,
+    }
+
+    assert _refused(text, values) == NUMBER
+
+
+@pytest.mark.parametrize(
+    ("value", "base", "expected"),
+    [
+        ("9" * 5000 + "x", 10, "0"),
+        ("9" * 5000 + "__9", 10, "0"),
+        ("9_" * 5000, 10, "0"),
+        ("_9" * 5000, 10, "0"),
+        ("9" * 5000 + " 9", 10, "0"),
+        ("9" * 4300 + "+9", 10, "0"),
+        ("0" * 5000 + "1", 0, "1"),
+        ("\u0660" * 5000 + "\u0661", 0, "1"),
+        ("-" + "0" * 5000 + "1", 0, "-1"),
+        ("9" * 5000 + "\x1c", 10, "0"),
+        ("\x1f" + "9" * 5000, 10, "0"),
+    ],
+    ids=[
+        "letter",
+        "double-underscore",
+        "trailing-underscore",
+        "leading-underscore",
+        "space",
+        "sign",
+        "base-0-zeros",
+        "base-0-arabic-indic-zeros",
+        "base-0-signed-zeros",
+        "trailing-separator",
+        "leading-separator",
+    ],
+)
+def test_the_int_filter_gives_what_jinja_s_gives_for_a_long_string_that_isn_t_an_integer(
+    value: str, base: int, expected: str
+) -> None:
+    assert _render("{{ s | int(base=b) }}", {"s": value, "b": base}) == expected
+
+
+def test_a_long_integer_in_a_base_that_s_a_power_of_two_is_read_and_fails_only_when_written() -> None:
+    assert _render("{{ s | int(base=16) > 1 }}", {"s": "f" * 5000}) == "True"
+    assert _refused("{{ s | int(base=16) }}", {"s": "f" * 5000}) == NUMBER
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("{{ (s | int) | string | length }}", "4300"),
+        ("{{ 'x' | int }}", "0"),
+        ("{{ 'x' | int(7) }}", "7"),
+        ("{{ '42.9' | int }}", "42"),
+        ("{{ '0x1f' | int(base=16) }}", "31"),
+        ("{{ none | int }}", "0"),
+        ("{{ 3.7 | int }}", "3"),
+        ("{{ '5' | int(base='x') }}", "5"),
+    ],
+)
+def test_the_int_filter_still_converts_or_gives_its_default_below_the_limit(text: str, expected: str) -> None:
+    assert _render(text, {"s": "9" * 4300}) == expected
+
+
+def test_any_other_value_error_keeps_python_s_words() -> None:
+    assert _refused("{{ 'ab'.split('') }}") == "a.txt.j2 doesn't render: empty separator"
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "Exceeds the limit (4300 digits) for integer string conversion: value has 4301 digits",
+        "Exceeds the limit (4300) for integer string conversion: value has 4301 digits",
+    ],
+    ids=["digits", "early-3.11"],
+)
+def test_python_s_digit_limit_is_known_by_either_wording_it_has_had(said: str) -> None:
+    assert PYTHON_DIGITS.match(said)
+
+
+@pytest.mark.parametrize(
+    ("data", "said"),
+    [
+        (b"\xff", "isn't UTF-8 text"),
+        (b"{{ nope }}", "doesn't render"),
+        (b"{{ '\\udce9' }}", "doesn't render: its output holds"),
+        (b"{% for i in range(11) %}{{ 'a' * 1000000 }}{% endfor %}", "doesn't render: its output is over"),
+    ],
+    ids=["not-utf-8", "undefined", "unencodable", "over-10-mb"],
+)
+def test_a_template_at_a_path_that_isn_t_utf_8_is_named_with_escapes(data: bytes, said: str) -> None:
+    with pytest.raises(TemplateError) as caught:
+        render("overlay/d\udce9.txt.j2", data, {})
+
+    assert str(caught.value).startswith(f"overlay/d\\xe9.txt.j2 {said}")

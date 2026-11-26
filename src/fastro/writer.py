@@ -75,16 +75,17 @@ def create(
     """
     if same_file(target, tree.root):
         raise Refused(
-            f"{target} is the source's own directory, and fastro new won't write over the blueprint it reads, "
+            f"{shown(str(target))} is the source's own directory, and fastro new won't write over the blueprint it reads, "
             f"{NOTHING} Name another directory."
         )
     kind = file_kind(target)
     if kind not in (None, "directory"):
         raise Refused(
-            f"{target} is a file, and fastro new writes a project into a directory. Name one that's empty or doesn't exist yet."
+            f"{shown(str(target))} is a file, and fastro new writes a project into a directory. Name one that's empty "
+            "or doesn't exist yet."
         )
     if kind == "directory" and not force and any(target.iterdir()):
-        raise Refused(f"{target} isn't empty. Name an empty directory, or pass --force to write into this one.")
+        raise Refused(f"{shown(str(target))} isn't empty. Name an empty directory, or pass --force to write into this one.")
     contributed = [path for path in tree.files if not any(only.covers(path.text) for only in catalog.info.all_blueprint_only)]
     if odd := next((path.text for path in contributed if not utf8(path.text)), None):
         raise Refused(
@@ -142,8 +143,8 @@ def _refuse_own_files(tree: Tree, target: Path, paths: Iterable[str]) -> None:
             found = os.lstat(tree.root / file.text)
             if (hit := there.get((found.st_dev, found.st_ino))) is not None:
                 raise Refused(
-                    f"{target / hit} is one of the source's own files, and fastro new won't write over the blueprint "
-                    f"it reads, {NOTHING} Name a directory that holds none of them."
+                    f"{shown(str(target / hit))} is one of the source's own files, and fastro new won't write over the "
+                    f"blueprint it reads, {NOTHING} Name a directory that holds none of them."
                 )
 
 
@@ -156,6 +157,6 @@ def _refuse_snapshot_clash(paths: Iterable[str]) -> None:
         for above in overlay.parents(snapshot.base(path)):
             if (other := snapshotted.get(above)) is not None:
                 raise Refused(
-                    f"{other} and {path} would both have a snapshot, and {other}'s, {above}, would be a directory the "
-                    f"other's sits under, {NOTHING}"
+                    f"{shown(other)} and {shown(path)} would both have a snapshot, and {shown(other)}'s, {shown(above)}, "
+                    f"would be a directory the other's sits under, {NOTHING}"
                 )

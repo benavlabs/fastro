@@ -69,12 +69,14 @@ def declared_command(command: Command, project: Path, python_root: RepoPath, arg
 
 def run_captured(argv: Sequence[str], cwd: Path, environment: Mapping[str, str]) -> tuple[int, str]:
     """Run ``argv`` from ``cwd`` with only ``environment``, and return its exit code and what it printed, stdout then
-    stderr, stripped.
+    stderr, stripped, read as UTF-8 for display, with a replacement character for each byte that isn't.
 
     Raises:
         OSError: its program can't be started, such as ``FileNotFoundError`` when it isn't on ``PATH``.
     """
-    completed = subprocess.run(list(argv), cwd=cwd, env=dict(environment), capture_output=True, text=True, check=False)
+    completed = subprocess.run(
+        list(argv), cwd=cwd, env=dict(environment), capture_output=True, encoding="utf-8", errors="replace", check=False
+    )
     return completed.returncode, (completed.stdout + completed.stderr).strip()
 
 

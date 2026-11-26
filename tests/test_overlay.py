@@ -14,9 +14,11 @@ from pathlib import Path
 import pytest
 from packaging.version import Version
 
-from fastro.apply import ApplyError
+from fastro import overlay
+from fastro.apply import ApplyError, Change
 from fastro.engine import blueprint
 from fastro.engine.blueprint import Blueprint
+from fastro.engine.spec import RepoPath
 from fastro.verify import Unbuildable, build
 
 MINI = Path(__file__).parent / "fixtures" / "blueprints" / "mini"
@@ -348,3 +350,46 @@ def test_a_core_file_at_one_of_fastro_s_own_paths_never_reaches_a_build(tmp_path
     project = build(root, catalog, (), tmp_path / "build")
 
     assert not (project / name.split("/")[0]).exists()
+
+
+def _odd(path: str) -> str:
+    return path.replace("é", "\udce9")
+
+
+@pytest.mark.parametrize(
+    ("names", "message"),
+    [
+        (["overlay/dé", "overlay/dé.j2"], "overlay/d\\xe9 and overlay/d\\xe9.j2 would both give a project d\\xe9, "),
+        (["overlay/dé/.j2"], "overlay/d\\xe9/.j2 is named only .j2, "),
+        (["overlay/.fastro/dé"], "overlay/.fastro/d\\xe9 would give a project .fastro/d\\xe9, "),
+        (["overlay/dé.j2"], "overlay/d\\xe9.j2 leads to nothing. "),
+        (["overlay/dé", "overlay/dé/x"], "overlay/d\\xe9/x and overlay/d\\xe9 would give a project both a file d\\xe9 "),
+    ],
+)
+def test_an_overlay_refusal_names_a_path_that_isn_t_utf_8_with_escapes(tmp_path: Path, names: list[str], message: str) -> None:
+    root, catalog = _repo(tmp_path, {})
+
+    with pytest.raises(overlay.OverlayError) as caught:
+        overlay.files(root, catalog, [RepoPath(_odd(name)) for name in names], {})
+
+    assert str(caught.value).startswith(message)
+
+
+@pytest.mark.parametrize(
+    ("planned", "given", "message"),
+    [
+        ("dé/x", "dé", "d\\xe9/x (core) and overlay/d\\xe9 would give a project both a file d\\xe9 "),
+        ("dé", "dé", "overlay/d\\xe9 and d\\xe9 (core) would both give a project d\\xe9, "),
+        ("dé", "dé/x", "overlay/d\\xe9/x and d\\xe9 (core) would give a project both a file d\\xe9 "),
+    ],
+    ids=["under", "same", "over"],
+)
+def test_an_overlay_clash_with_another_source_names_a_path_that_isn_t_utf_8_with_escapes(
+    planned: str, given: str, message: str
+) -> None:
+    overlaid = [(_odd(f"overlay/{given}"), Change("copy", _odd(given), source=_odd(f"overlay/{given}")))]
+
+    with pytest.raises(overlay.OverlayError) as caught:
+        overlay.check([Change("copy", _odd(planned))], overlaid, (), {_odd(planned): "core"})
+
+    assert str(caught.value).startswith(message)

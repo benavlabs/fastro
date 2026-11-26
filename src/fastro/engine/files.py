@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import errno
 import os
+import re
 import stat
 from pathlib import Path
+
+ESCAPED = re.compile(r"\\\\|\\udc([89a-f][0-9a-f])")
 
 
 def utf8(path: str) -> bool:
@@ -17,9 +20,12 @@ def utf8(path: str) -> bool:
     return True
 
 
-def shown(path: str) -> str:
+def shown(path: str, quoted: bool = False) -> str:
     """``path`` as a message names it (spec 1.7): each byte UTF-8 can't decode written ``\\xNN``, as Python's
-    ``backslashreplace`` writes it."""
+    ``backslashreplace`` writes it. With ``quoted``, it's written as ``repr`` writes it, quotes and escapes included,
+    but with those bytes still ``\\xNN``."""
+    if quoted:
+        return ESCAPED.sub(lambda found: f"\\x{found[1]}" if found[1] else found[0], repr(path))
     return path.encode("utf-8", "surrogateescape").decode("utf-8", "backslashreplace")
 
 

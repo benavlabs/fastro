@@ -11,6 +11,8 @@ import zlib
 from collections.abc import Iterable
 from pathlib import Path
 
+from fastro.engine.files import shown
+
 BLOCK = 512
 RECORD = 10_240
 CHUNK = 1 << 16
@@ -187,7 +189,8 @@ def _text(name: bytes) -> str:
     try:
         return name.decode("utf-8")
     except UnicodeDecodeError:
-        raise Refused(f"has a path that isn't UTF-8, {name!r}, so fastro keeps none of it (1.10).") from None
+        odd = shown(name.decode("utf-8", "surrogateescape"), quoted=True)
+        raise Refused(f"has a path that isn't UTF-8, {odd}, so fastro keeps none of it (1.10).") from None
 
 
 def _records(stream: _Stream, size: int, keywords: tuple[bytes, ...], header: str) -> dict[str, str]:

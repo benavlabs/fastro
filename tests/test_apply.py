@@ -684,6 +684,47 @@ def test_a_tracked_path_that_isn_t_utf_8_is_listed_as_python_reads_file_names(
     assert gitlinks(repo) == frozenset()
 
 
+@pytest.mark.parametrize(
+    "change",
+    [
+        Change("write", "d\udce9/a.txt", "x"),
+        Change("delete", "caf\udce9.txt"),
+        Change("copy", "a.py", source="caf\udce9.txt"),
+        Change("copy", "caf\udce9.txt", source="a.py"),
+    ],
+    ids=["write", "delete", "copy-source", "copy-path"],
+)
+def test_a_change_at_a_path_that_isn_t_utf_8_is_refused_named_with_escapes_and_nothing_is_changed(
+    tmp_path: Path, change: Change
+) -> None:
+    repo = _repo(tmp_path / "repo", {"a.py": "x = 1\n"})
+    odd = next(name for name in (change.path, change.source or "") if "\udce9" in name)
+    escaped = odd.replace("\udce9", "\\xe9")
+
+    with pytest.raises(ApplyError) as caught:
+        apply([Change("write", "b.py", "y"), change], repo, repo)
+
+    assert str(caught.value) == (
+        f"'{escaped}' is at a path that isn't UTF-8, which no source can carry, so nothing was changed. Rename it to "
+        "a path that's UTF-8."
+    )
+    assert not (repo / "b.py").exists()
+
+
+@pytest.mark.parametrize(("keep", "expected"), [(True, 0o4751), (False, None)])
+def test_a_file_written_over_keeps_its_mode_only_when_asked(tmp_path: Path, keep: bool, expected: int | None) -> None:
+    repo = _repo(tmp_path / "repo", {"a.py": "x = 1\n", "b.py": "", "c.py": ""})
+    for name in ("b.py", "c.py"):
+        (repo / name).chmod(0o4751)
+    fresh = repo / "fresh"
+    fresh.touch()
+
+    apply([Change("write", "b.py", "y"), Change("copy", "c.py", source="a.py")], repo, repo, keep_mode=keep)
+
+    for name in ("b.py", "c.py"):
+        assert (repo / name).stat().st_mode & 0o7777 == (expected or fresh.stat().st_mode & 0o7777)
+
+
 def test_a_copy_onto_the_file_it_copies_from_is_refused_and_the_file_is_kept(tmp_path: Path) -> None:
     repo = _repo(tmp_path / "repo", {"a.py": "x = 1\n"})
 

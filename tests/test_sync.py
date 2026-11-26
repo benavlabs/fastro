@@ -95,6 +95,21 @@ def test_sync_rewrites_an_edited_or_missing_wiring_file_and_touches_nothing_else
     assert _tree(repo) == {**committed, "backend/src/app.py": b"my own edit\n"}
 
 
+def test_a_rewritten_wiring_file_keeps_the_mode_of_the_one_it_replaces_and_a_new_one_takes_the_default(
+    repo: Path,
+) -> None:
+    (repo / APP).write_text("edited\n")
+    (repo / APP).chmod(0o4751)
+    (repo / "backend/src/wiring/health.py").unlink()
+    fresh = repo / "fresh"
+    fresh.touch()
+
+    assert _sync()[0] == 0
+
+    assert (repo / APP).stat().st_mode & 0o7777 == 0o4751
+    assert (repo / "backend/src/wiring/health.py").stat().st_mode & 0o7777 == fresh.stat().st_mode & 0o7777
+
+
 def test_a_missing_wiring_file_diffs_from_dev_null(repo: Path) -> None:
     (repo / "backend/src/wiring/health.py").unlink()
 

@@ -37,3 +37,12 @@ def test_a_path_is_utf_8_unless_it_holds_a_byte_utf_8_can_t_decode(path: str, ex
 def test_a_path_is_shown_with_each_byte_utf_8_can_t_decode_written_as_an_escape() -> None:
     assert shown(b"d\xe9/caf\xc3(.txt".decode("utf-8", "surrogateescape")) == "d\\xe9/caf\\xc3(.txt"
     assert shown("backend/café.py") == "backend/café.py"
+
+
+def test_a_quoted_path_is_written_as_repr_writes_it_with_each_byte_utf_8_can_t_decode_as_an_escape() -> None:
+    odd = b"d\xe9/caf\xc3(.txt".decode("utf-8", "surrogateescape")
+
+    assert shown(odd, quoted=True) == "'d\\xe9/caf\\xc3(.txt'"
+    assert shown("backend/café.py", quoted=True) == "'backend/café.py'"
+    assert shown("it's\n", quoted=True) == '"it\'s\\n"'
+    assert shown("a\\udce9" + odd[1], quoted=True) == "'a\\\\udce9\\xe9'"

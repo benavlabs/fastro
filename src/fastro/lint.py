@@ -255,23 +255,28 @@ def _overlay_collisions(catalog: Blueprint, tracked: set[str], app: tuple[RepoPa
     if catalog.info.overlay is None:
         return []
     base = catalog.info.overlay.text.rstrip("/") + "/"
-    given = {path: repr(path) for path in tracked if not any(only.covers(path) for only in catalog.info.all_blueprint_only)}
-    given.update({file.path.text: f"the wiring file {file.path.text!r}" for file in catalog.wiring})
+    given = {
+        path: shown(path, quoted=True)
+        for path in tracked
+        if not any(only.covers(path) for only in catalog.info.all_blueprint_only)
+    }
+    given.update({file.path.text: f"the wiring file {shown(file.path.text, quoted=True)}" for file in catalog.wiring})
     found = []
     for path in sorted(path for path in tracked if path.startswith(base)):
         target = path.removeprefix(base).removesuffix(".j2")
         entry = next((entry for entry in app if entry.covers(target)), None)
+        gives = f"{shown(path, quoted=True)} gives a project {shown(target, quoted=True)}"
         if overlay.fastro_own(target):
-            message = f"{path!r} gives a project {target!r}, one of the paths fastro writes itself."
+            message = f"{gives}, one of the paths fastro writes itself."
             found.append(catalog.document.problem(("blueprint", "overlay"), message, OWN_FIX, "BP003"))
         elif entry is not None:
-            message = f"{path!r} gives a project {target!r}, which the [app].paths entry {entry.text!r} covers."
+            message = f"{gives}, which the [app].paths entry {shown(entry.text, quoted=True)} covers."
             found.append(catalog.document.problem(("blueprint", "overlay"), message, OVERLAY_FIX, "BP003"))
         elif target in given:
-            message = f"{path!r} gives a project {target!r}, which {given[target]} gives it too."
+            message = f"{gives}, which {given[target]} gives it too."
             found.append(catalog.document.problem(("blueprint", "overlay"), message, OVERLAY_FIX, "BP003"))
         else:
-            given[target] = repr(path)
+            given[target] = shown(path, quoted=True)
     return found
 
 
@@ -285,7 +290,7 @@ def _own_entries(catalog: Blueprint) -> list[Problem]:
             declared += [((*feature.at, "when", number, "paths", index), path) for index, path in enumerate(when.paths)]
     message = "is one of the paths fastro writes itself, so no project gets it from here and the entry ships nothing."
     return [
-        catalog.document.problem(at, f"{path.text!r} {message}", OWN_ENTRY_FIX, "BP003")
+        catalog.document.problem(at, f"{shown(path.text, quoted=True)} {message}", OWN_ENTRY_FIX, "BP003")
         for at, path in declared
         if overlay.fastro_own(path.text)
     ]
@@ -299,23 +304,24 @@ def _clashes(catalog: Blueprint, tracked: set[str]) -> list[Problem]:
     from, naming a tracked file by its catalog origin, as a build does, whatever ``[app].paths`` says."""
     ownership = Ownership(catalog)
     given = {
-        path: f"{path!r} ({ownership.of(RepoPath(path)).origin})"
+        path: f"{shown(path, quoted=True)} ({ownership.of(RepoPath(path)).origin})"
         for path in tracked
         if not any(only.covers(path) for only in catalog.info.all_blueprint_only)
     }
-    given.update({file.path.text: f"the wiring file {file.path.text!r}" for file in catalog.wiring})
+    given.update({file.path.text: f"the wiring file {shown(file.path.text, quoted=True)}" for file in catalog.wiring})
     if catalog.info.overlay is not None:
         for path in sorted(tracked):
             target = overlay.project_path(catalog, path)
             if target and not overlay.fastro_own(target):
-                given.setdefault(target, repr(path))
+                given.setdefault(target, shown(path, quoted=True))
     found = []
     named: set[str] = set()
     for path in sorted(given):
         for above in overlay.parents(path):
             if above in given and above not in named:
                 named.add(above)
-                message = f"{given[path]} and {given[above]} would give a project both a file {above!r} and files under it."
+                file = shown(above, quoted=True)
+                message = f"{given[path]} and {given[above]} would give a project both a file {file} and files under it."
                 found.append(catalog.document.problem(("blueprint",), message, CLASH_FIX, "BP003"))
     return found
 
@@ -464,8 +470,8 @@ def _name_clashes(catalog: Blueprint) -> list[Problem]:
         size = len(command.words)
         longer = next((other for other in commands if len(other.words) > size and other.words[:size] == command.words), None)
         if longer is not None:
-            shown, other = " ".join(command.words), " ".join(longer.words)
-            message = f"{shown!r} begins the command {other!r}, and fastro {shown} can't be both a command and a group."
+            words, other = " ".join(command.words), " ".join(longer.words)
+            message = f"{words!r} begins the command {other!r}, and fastro {words} can't be both a command and a group."
             found.append(catalog.document.problem(command.at, message, COMMAND_CLASH_FIX, "BP006"))
     for name, generator in catalog.generators.items():
         if name != MODULE_GENERATOR:

@@ -3,17 +3,20 @@
 from __future__ import annotations
 
 import codecs
+import re
 import sys
 from collections.abc import Callable, Mapping
 from typing import Any
 
 from jinja2 import StrictUndefined
 from jinja2.exceptions import SecurityError
+from jinja2.filters import do_int
 from jinja2.runtime import Context
 from jinja2.sandbox import ImmutableSandboxedEnvironment
 
 from fastro.engine import conditions
 from fastro.engine.blueprint import Blueprint
+from fastro.engine.files import shown
 from fastro.engine.project import slug
 from fastro.engine.resolve import Selection
 from fastro.engine.spec import OPERATORS, SpecError
@@ -26,6 +29,8 @@ DIGITS_BITS = DIGITS_BOUND.bit_length()
 STRING = f"{{op!r}} would give a string over {MOST_BYTES // 10**6} MB, the most fastro builds in a template (6.2)."
 ITEMS = f"{{op!r}} would give a list or tuple of more than {MOST_ITEMS:,} items, the most fastro builds in a template (6.2)."
 LONG = f"{{op!r}} would give an integer of more than {MOST_DIGITS:,} digits, the most fastro writes out (6.2)."
+NUMBER = f"it has an integer of more than {MOST_DIGITS:,} digits, the most fastro reads or writes in a template (6.2)."
+PYTHON_DIGITS = re.compile(r"Exceeds the limit \(\d+(?: digits)?\) for integer string conversion")
 OUTPUT = f"its output is over {MOST_BYTES // 10**6} MB, the most fastro writes from one template (6.2)."
 UNENCODABLE = "its output holds a character UTF-8 can't encode, so it can't be written."
 
@@ -34,6 +39,10 @@ class _Bounded(ImmutableSandboxedEnvironment):
     """The sandbox of spec 6.2, with ``*``, ``+`` and ``**`` checked before they compute."""
 
     intercepted_binops = frozenset({"*", "+", "**"})
+
+    def __init__(self, **options: Any) -> None:
+        super().__init__(**options)
+        self.filters["int"] = _int
 
     def call_binop(self, context: Context, operator: str, left: Any, right: Any) -> Any:
         _bounded(operator, left, right)
@@ -59,6 +68,58 @@ def _bounded(operator: str, left: object, right: object) -> None:
         raise SecurityError(LONG.format(op=operator))
     if operator == "**" and abs(left) >= 2 and _power_too_long(abs(left), right):
         raise SecurityError(LONG.format(op=operator))
+
+
+def _int(value: Any, default: int = 0, base: int = 10) -> int:
+    """Jinja's ``int`` filter, except that a string that's an integer in ``base`` with more digits than Python's limit
+    fails, rather than giving ``default`` (6.2)."""
+    if isinstance(value, str):
+        try:
+            int(value, base)
+        except (TypeError, ValueError) as error:
+            if PYTHON_DIGITS.match(str(error)) and _integer(_trimmed(value), base):
+                raise
+    return do_int(value, default, base)
+
+
+def _trimmed(value: str) -> str:
+    """``value`` without the whitespace Python's ``int`` drops around a number: what ``str.isspace`` counts, but
+    not the separators ``\\x1c`` to ``\\x1f``."""
+    start, end = 0, len(value)
+    while start < end and _space(value[start]):
+        start += 1
+    while end > start and _space(value[end - 1]):
+        end -= 1
+    return value[start:end]
+
+
+def _space(char: str) -> bool:
+    return char.isspace() and not "\x1c" <= char <= "\x1f"
+
+
+def _integer(text: str, base: int) -> bool:
+    """Whether ``text`` is an integer in ``base`` as Python's ``int`` reads one, checked in pieces of at most 4,300
+    characters, each cut before a digit and after a digit or an underscore, which it leaves out, so no piece passes
+    the digit limit."""
+    pieces, start = [], 0
+    while len(text) - start > MOST_DIGITS:
+        cut = next((cut for cut in range(start + MOST_DIGITS, start + 1, -1) if _cuts(text, cut)), None)
+        if cut is None:
+            return False
+        pieces.append(text[start:cut].removesuffix("_"))
+        start = cut
+    pieces.append(text[start:])
+    try:
+        values = [int(piece, base if index == 0 else base or 10) for index, piece in enumerate(pieces)]
+    except ValueError:
+        return False
+    return base != 0 or int(text.lstrip("+-")[0]) != 0 or not any(values)
+
+
+def _cuts(text: str, cut: int) -> bool:
+    """Whether ``text`` may be cut before ``cut``: before a digit, after a digit or an underscore. A piece that
+    ends in an underscore without a digit before it fails to read, as the whole would."""
+    return text[cut].isalnum() and (text[cut - 1].isalnum() or text[cut - 1] == "_")
 
 
 def _size(value: str | list[Any] | tuple[Any, ...]) -> int:
@@ -115,7 +176,7 @@ def render(name: str, data: bytes, values: Mapping[str, Any]) -> str:
     try:
         text = data.removeprefix(codecs.BOM_UTF8).decode("utf-8")
     except UnicodeDecodeError:
-        raise TemplateError(f"{name} isn't UTF-8 text, so it can't be rendered.") from None
+        raise TemplateError(f"{shown(name)} isn't UTF-8 text, so it can't be rendered.") from None
     pieces = []
     size = 0
     before = sys.get_int_max_str_digits()
@@ -125,14 +186,15 @@ def render(name: str, data: bytes, values: Mapping[str, Any]) -> str:
             try:
                 size += len(piece.encode("utf-8"))
             except UnicodeEncodeError:
-                raise TemplateError(f"{name} doesn't render: {UNENCODABLE}") from None
+                raise TemplateError(f"{shown(name)} doesn't render: {UNENCODABLE}") from None
             if size > MOST_BYTES:
-                raise TemplateError(f"{name} doesn't render: {OUTPUT}")
+                raise TemplateError(f"{shown(name)} doesn't render: {OUTPUT}")
             pieces.append(piece)
     except TemplateError:
         raise
     except Exception as error:
-        raise TemplateError(f"{name} doesn't render: {error}") from None
+        said = NUMBER if PYTHON_DIGITS.match(str(error)) else error
+        raise TemplateError(f"{shown(name)} doesn't render: {said}") from None
     finally:
         sys.set_int_max_str_digits(before)
     return "".join(pieces)

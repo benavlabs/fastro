@@ -12,7 +12,7 @@ from .. import make as making
 from .. import sync as syncing
 from ..apply import RepositoryError, tracked_files
 from ..engine.blueprint import IncompatibleCatalog
-from ..engine.files import file_kind
+from ..engine.files import file_kind, shown
 from ..engine.problems import CatalogError
 from ..engine.resolve import SelectionError, select
 from ..tools import MissingToolError, NotInstalled, installed_version
@@ -58,16 +58,16 @@ def make(context: typer.Context) -> None:
         _fail(f"fastro make reads the repo's tracked files with {missing.tool}, which isn't on PATH.", 3)
     except (OSError, NotInstalled) as error:
         _fail(_unreadable(error), 3)
-    shown = Path(request.output) if request.output is not None else Path()
+    base = Path(request.output) if request.output is not None else Path()
     try:
-        _write(output, shown, files, request)
+        _write(output, base, files, request)
     except OSError as error:
         _fail(_unreadable(error), 3)
 
 
-def _write(output: Path, shown: Path, files: list[making.File], request: making.Request) -> None:
+def _write(output: Path, base: Path, files: list[making.File], request: making.Request) -> None:
     for file in files:
-        target, name = output / file.path, shown / file.path
+        target, name = output / file.path, shown(str(base / file.path))
         current = target.read_bytes() if file_kind(target) == "file" else None
         if current == file.data:
             typer.echo(f"unchanged {name}")

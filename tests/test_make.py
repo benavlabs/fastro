@@ -5,6 +5,7 @@ import re
 import shutil
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -454,6 +455,19 @@ def test_a_tree_that_cant_be_written_as_a_whole_refuses_the_run_before_anything_
     _track(repo, files)
 
     _refused(["deploy", "local", "-o", "out"], message, repo / "out")
+
+
+def test_a_template_refusal_names_a_path_that_isn_t_utf_8_with_escapes(
+    repo: Path, track_bytes: Callable[[Path, bytes], None]
+) -> None:
+    track_bytes(repo, b"blueprint/templates/deploy/local/d\xe9.yml")
+
+    _refused(
+        ["deploy", "local", "-o", "out"],
+        "error: blueprint/templates/deploy/local/d\\xe9.yml leads to nothing. fastro make reads templates only as "
+        "regular files inside the repo.\n",
+        repo / "out",
+    )
 
 
 def test_a_template_that_leads_out_of_the_repo_refuses_the_run(repo: Path, tmp_path: Path) -> None:

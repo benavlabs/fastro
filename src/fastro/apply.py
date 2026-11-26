@@ -8,6 +8,7 @@ import os
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import tempfile
 import time
@@ -16,7 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import IO
 
-from fastro.engine.files import file_kind, present
+from fastro.engine.files import file_kind, present, shown, utf8
 from fastro.engine.plan import Plan
 from fastro.engine.spec import RepoPath
 from fastro.tools import require
@@ -482,18 +483,23 @@ def check(
     """Each change with where it lands in ``target`` and, for a copy, the file it copies from ``source``, once every
     one is known to be allowed. Nothing is changed.
 
-    A path must stay inside ``target`` once resolved, and no part of it there, nor of a copied file in ``source``,
-    may be a symlink, and a copied file must be a regular file there. In ``target``, no part of the way to it may be a
-    file, and what's already at it must be a regular file. A copy can't land on the file it copies from. With
-    ``only``, each change's path must be one of them.
+    A path, and the file a copy reads from, must be UTF-8. A path must stay inside ``target`` once resolved, and no
+    part of it there, nor of a copied file in ``source``, may be a symlink, and a copied file must be a regular file
+    there. In ``target``, no part of the way to it may be a file, and what's already at it must be a regular file. A
+    copy can't land on the file it copies from. With ``only``, each change's path must be one of them.
 
     Raises:
         ApplyError: a change breaks one of those rules.
     """
     checked = []
     for change in found:
+        if odd := next((name for name in (change.path, change.source or change.path) if not utf8(name)), None):
+            raise ApplyError(
+                f"{shown(odd, quoted=True)} is at a path that isn't UTF-8, which no source can carry, so nothing was "
+                "changed. Rename it to a path that's UTF-8."
+            )
         if only is not None and change.path not in only:
-            raise ApplyError(f"{change.path!r} isn't a file this step may change, so nothing was changed.")
+            raise ApplyError(f"{shown(change.path, quoted=True)} isn't a file this step may change, so nothing was changed.")
         destination = _inside(target, change.path, "the target")
         _regular_or_absent(target, destination, change.path)
         origin = None
@@ -501,14 +507,20 @@ def check(
             origin = _inside(source, change.source or change.path, "the source")
             _regular_source(origin, change.source or change.path)
             if same_file(origin, destination):
-                raise ApplyError(f"{change.path!r} is the file it would be copied from, so nothing was changed.")
+                raise ApplyError(
+                    f"{shown(change.path, quoted=True)} is the file it would be copied from, so nothing was changed."
+                )
         checked.append((change, destination, origin))
     return checked
 
 
-def apply(found: Iterable[Change], source: Path, target: Path, only: Collection[str] | None = None) -> None:
+def apply(
+    found: Iterable[Change], source: Path, target: Path, only: Collection[str] | None = None, keep_mode: bool = False
+) -> None:
     """Make each change in ``target``, copying from ``source``, once :func:`check` has allowed every one. A file a
-    change writes over is replaced by a new one, so nothing is written through a hard link.
+    change writes over is replaced by a new one, so nothing is written through a hard link. With ``keep_mode``, the
+    new file keeps the mode of the one it replaces (spec 3); otherwise a copy takes its source's mode and a write the
+    default.
 
     Raises:
         ApplyError: a change isn't allowed. Nothing has been changed.
@@ -519,13 +531,17 @@ def apply(found: Iterable[Change], source: Path, target: Path, only: Collection[
                 destination.unlink()
             continue
         destination.parent.mkdir(parents=True, exist_ok=True)
+        mode = None
         if file_kind(destination) is not None:
+            mode = destination.stat().st_mode
             destination.unlink()
         if origin is not None:
             shutil.copyfile(origin, destination)
             shutil.copymode(origin, destination)
         else:
             destination.write_bytes(change.text.encode("utf-8"))
+        if keep_mode and mode is not None:
+            destination.chmod(stat.S_IMODE(mode))
 
 
 def same_file(one: Path, other: Path) -> bool:
@@ -541,9 +557,9 @@ def _regular_source(origin: Path, path: str) -> None:
     """Refuse a copy whose file in the source is a directory or anything else that isn't a regular file."""
     kind = file_kind(origin)
     if kind == "directory":
-        raise ApplyError(f"{path!r} is a directory in the source, so nothing was changed.")
+        raise ApplyError(f"{shown(path, quoted=True)} is a directory in the source, so nothing was changed.")
     if kind != "file":
-        raise ApplyError(f"{path!r} isn't a regular file in the source, so nothing was changed.")
+        raise ApplyError(f"{shown(path, quoted=True)} isn't a regular file in the source, so nothing was changed.")
 
 
 def _regular_or_absent(target: Path, destination: Path, path: str) -> None:
@@ -554,13 +570,15 @@ def _regular_or_absent(target: Path, destination: Path, path: str) -> None:
     for part in destination.relative_to(base).parts[:-1]:
         current = current / part
         if file_kind(current) not in (None, "directory"):
-            shown = current.relative_to(base).as_posix()
-            raise ApplyError(f"{shown!r} is a file in the target where a directory should be, so nothing was changed.")
+            reached = current.relative_to(base).as_posix()
+            raise ApplyError(
+                f"{shown(reached, quoted=True)} is a file in the target where a directory should be, so nothing was changed."
+            )
     kind = file_kind(destination)
     if kind == "directory":
-        raise ApplyError(f"{path!r} is a directory in the target, so nothing was changed.")
+        raise ApplyError(f"{shown(path, quoted=True)} is a directory in the target, so nothing was changed.")
     if kind not in (None, "file"):
-        raise ApplyError(f"{path!r} isn't a regular file in the target, so nothing was changed.")
+        raise ApplyError(f"{shown(path, quoted=True)} isn't a regular file in the target, so nothing was changed.")
 
 
 def _inside(root: Path, path: str, where: str) -> Path:
@@ -568,11 +586,13 @@ def _inside(root: Path, path: str, where: str) -> Path:
     base = root.resolve()
     joined = Path(os.path.normpath(base / path))
     if not joined.is_relative_to(base) or joined == base:
-        raise ApplyError(f"{path!r} resolves outside {where}, so nothing was changed.")
+        raise ApplyError(f"{shown(path, quoted=True)} resolves outside {where}, so nothing was changed.")
     current = base
     for part in joined.relative_to(base).parts:
         current = current / part
         if file_kind(current, follow=False) == "symlink":
-            shown = current.relative_to(base).as_posix()
-            raise ApplyError(f"{shown!r} is a symlink in {where}, and apply doesn't follow one, so nothing was changed.")
+            reached = current.relative_to(base).as_posix()
+            raise ApplyError(
+                f"{shown(reached, quoted=True)} is a symlink in {where}, and apply doesn't follow one, so nothing was changed."
+            )
     return joined

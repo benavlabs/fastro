@@ -2000,6 +2000,32 @@ def test_a_clash_names_a_file_app_paths_owns_by_its_catalog_origin_as_a_build_do
     ]
 
 
+def test_bp003_names_a_path_that_isn_t_utf_8_with_escapes(repo: Path, track_bytes: Callable[[Path, bytes], None]) -> None:
+    for path in (b"d\xe9.txt", b"overlay/d\xe9.txt", b"overlay/.fastro/caf\xe9", b"caf\xe9", b"overlay/caf\xe9/x"):
+        track_bytes(repo, path)
+
+    assert [message for _, message, _ in _overlay(repo, "docs/guide.md")] == [
+        "blueprint: 'overlay/caf\\xe9/x' and 'caf\\xe9' (core) would give a project both a file 'caf\\xe9' and files under it.",
+        "blueprint.overlay: 'overlay/.fastro/caf\\xe9' gives a project '.fastro/caf\\xe9', one of the paths fastro "
+        "writes itself.",
+        "blueprint.overlay: 'overlay/d\\xe9.txt' gives a project 'd\\xe9.txt', which 'd\\xe9.txt' gives it too.",
+    ]
+
+
+def test_bp003_names_an_app_paths_overlap_and_an_overlay_twin_that_aren_t_utf_8_with_escapes(
+    repo: Path, track_bytes: Callable[[Path, bytes], None]
+) -> None:
+    _app(repo, '[app]\npaths = ["mine/"]')
+    for path in (b"overlay/mine/d\xe9.py", b"overlay/e\xe9", b"overlay/e\xe9.j2"):
+        track_bytes(repo, path)
+
+    assert [message for _, message, _ in _overlay(repo, "docs/guide.md")] == [
+        "blueprint.overlay: 'overlay/e\\xe9.j2' gives a project 'e\\xe9', which 'overlay/e\\xe9' gives it too.",
+        "blueprint.overlay: 'overlay/mine/d\\xe9.py' gives a project 'mine/d\\xe9.py', which the [app].paths entry "
+        "'mine/' covers.",
+    ]
+
+
 def test_files_under_one_file_give_one_finding_naming_the_first(repo: Path) -> None:
     given = ("overlay/backend/pyproject.toml/y", "overlay/backend/pyproject.toml/x")
 

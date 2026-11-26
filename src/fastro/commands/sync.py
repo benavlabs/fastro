@@ -58,7 +58,7 @@ def sync(
             typer.echo(change.path)
         return
     try:
-        apply(found, source.root, source.root, only=syncing.wiring_paths(source))
+        apply(found, source.root, source.root, only=syncing.wiring_paths(source), keep_mode=True)
     except ApplyError as error:
         typer.echo(f"error: {error}", err=True)
         raise typer.Exit(1) from None
