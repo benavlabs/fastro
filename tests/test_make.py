@@ -457,17 +457,31 @@ def test_a_tree_that_cant_be_written_as_a_whole_refuses_the_run_before_anything_
     _refused(["deploy", "local", "-o", "out"], message, repo / "out")
 
 
-def test_a_template_refusal_names_a_path_that_isn_t_utf_8_with_escapes(
+def test_a_tracked_file_at_a_path_that_isn_t_utf_8_outside_the_generator_s_templates_doesn_t_stop_it(
     repo: Path, track_bytes: Callable[[Path, bytes], None]
 ) -> None:
-    track_bytes(repo, b"blueprint/templates/deploy/local/d\xe9.yml")
+    track_bytes(repo, b"blueprint/templates/other/\xe9.yml")
+
+    result = _make("deploy", "local", "-o", "out")
+
+    assert result.exit_code == 0, result.output
+    assert (repo / "out" / "docker-compose.yml").is_file()
+
+
+@pytest.mark.parametrize("name", ["0", "z"], ids=["first", "last"])
+def test_a_template_at_a_path_that_isn_t_utf_8_is_refused_named_with_escapes_before_anything_is_written(
+    repo: Path, track_bytes: Callable[[Path, bytes], None], name: str
+) -> None:
+    _track(repo, {"blueprint/templates/deploy/local/a.txt.j2": "{{ nope }}\n"})
+    track_bytes(repo, f"blueprint/templates/deploy/local/{name}".encode() + b"\xe9.yml")
 
     _refused(
         ["deploy", "local", "-o", "out"],
-        "error: blueprint/templates/deploy/local/d\\xe9.yml leads to nothing. fastro make reads templates only as "
-        "regular files inside the repo.\n",
+        f"error: blueprint/templates/deploy/local/{name}\\xe9.yml is at a path that isn't UTF-8, which no source can carry, "
+        "so nothing was written. Rename it to a path that's UTF-8.\n",
         repo / "out",
     )
+    assert not (repo / "out").exists()
 
 
 def test_a_template_that_leads_out_of_the_repo_refuses_the_run(repo: Path, tmp_path: Path) -> None:

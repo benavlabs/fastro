@@ -9,7 +9,7 @@ from typing import Any
 
 from fastro import templates
 from fastro.engine.blueprint import MODULE_GENERATOR, Blueprint, Generator, Param, param_value
-from fastro.engine.files import breaks_the_rule, file_kind, shown
+from fastro.engine.files import breaks_the_rule, file_kind, shown, utf8
 from fastro.engine.resolve import Selection
 from fastro.engine.spec import SpecError
 from fastro.sync import Source
@@ -224,8 +224,8 @@ def render(root: Path, request: Request, tracked: Iterable[str], values: Mapping
     """Every file the request writes, read and rendered, by path, before anything is written.
 
     Raises:
-        Refused: the tree holds no tracked file, two files would be written at one path, a template is one spec 1.10
-            rules out or doesn't render.
+        Refused: the tree holds no tracked file or one at a path that isn't UTF-8 (1.7), two files would be written at
+            one path, or a template is one spec 1.10 rules out or doesn't render.
         OSError: the system won't let fastro read a template.
     """
     generator = request.generator
@@ -233,6 +233,11 @@ def render(root: Path, request: Request, tracked: Iterable[str], values: Mapping
     sources = sorted(path for path in tracked if path.startswith(base))
     if not sources:
         raise Refused(f"{base} holds no tracked file, so fastro make {generator.name} has nothing to write.")
+    if odd := next((template for template in sources if not utf8(template)), None):
+        raise Refused(
+            f"{shown(odd)} is at a path that isn't UTF-8, which no source can carry, so nothing was written. Rename it "
+            "to a path that's UTF-8."
+        )
     found: dict[str, File] = {}
     for template in sources:
         path = template[len(base) :].removesuffix(TEMPLATE) if template.endswith(TEMPLATE) else template[len(base) :]
