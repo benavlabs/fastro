@@ -12,6 +12,7 @@ import subprocess
 import tarfile
 import zlib
 from collections.abc import Mapping
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -132,7 +133,11 @@ def test_a_ref_s_tarball_is_fetched_into_the_cache_and_opened_there(tmp_path: Pa
 
     root = _entries(cache) / commit / "tree"
     assert tree == Tree(
-        root, tuple(RepoPath(name) for name in (".gitattributes", "app.py", "blueprint.toml", "run.sh", "src/app.py")), commit
+        root,
+        tuple(RepoPath(name) for name in (".gitattributes", "app.py", "blueprint.toml", "run.sh", "src/app.py")),
+        commit,
+        "v0.21.0",
+        root,
     )
     assert sorted(os.listdir(root)) == [".gitattributes", "app.py", "blueprint.toml", "run.sh", "src"]
     assert (root / "src" / "app.py").read_text() == "print('hi')\n"
@@ -152,7 +157,7 @@ def test_a_commit_already_in_the_cache_isn_t_fetched_again(tmp_path: Path) -> No
     first = open_gh(parse("gh:acme/bp@v0.21.0"), TOOL, cache, fetch=_pinned("v0.21.0", commit, tarball), environ={})
     again = Fake({f"{API}/commits/main": commit.encode()})
 
-    assert open_gh(parse("gh:acme/bp@main"), TOOL, cache, fetch=again, environ={}) == first
+    assert open_gh(parse("gh:acme/bp@main"), TOOL, cache, fetch=again, environ={}) == replace(first, ref="main")
     assert [url for url, _ in again.asked] == [f"{API}/commits/main"]
     assert json.loads((_entries(cache) / "refs.json").read_text()) == {
         "v0.21.0": {"commit": commit, "release": False},

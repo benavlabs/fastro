@@ -21,6 +21,7 @@ from . import runner as _runner
 from .commands import blueprint as _blueprint_cmd
 from .commands import env as _env_cmd
 from .commands import make as _make_cmd
+from .commands import new as _new_cmd
 from .commands import sync as _sync_cmd
 from .engine.blueprint import Command
 from .tools import MissingToolError
@@ -30,9 +31,9 @@ GROUPS: dict[str, tuple[typer.Typer, str]] = {
     "env": (_env_cmd.app, "Inspect and prepare the runtime environment."),
     "blueprint": (_blueprint_cmd.app, "Check and verify a blueprint repo."),
 }
-COMMANDS: dict[str, Callable[..., None]] = {"make": _make_cmd.make, "sync": _sync_cmd.sync}
+COMMANDS: dict[str, Callable[..., None]] = {"new": _new_cmd.new, "make": _make_cmd.make, "sync": _sync_cmd.sync}
 VERBATIM = {"make"}
-ORDER = ("make", "env", "sync", "blueprint")
+ORDER = ("new", "make", "env", "sync", "blueprint")
 BUILT_IN_ANYWAY = {("env", "secret"), ("env", "validate")}
 REPORTS_THE_CATALOG = {"sync", "blueprint", "make"}
 NO_COMMANDS = "this repo's declared commands aren't available, so there's no validator to run."

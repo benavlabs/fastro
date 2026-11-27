@@ -67,10 +67,10 @@ def create(
     stay (4).
 
     Raises:
-        Refused: ``target`` is the source's own directory, is a file, or isn't empty without ``force``; the source
-            contributes a ``.env`` the project would receive (2.1) or a file at a path that isn't UTF-8 (1.7);
-            ``assemble`` refuses the build; two snapshot paths would be a file and a directory (4); or a file ``new``
-            would write is one apply refuses. Nothing has been written.
+        Refused: ``target`` is the source's own directory, is a file or sits under one, or isn't empty without
+            ``force``; the source contributes a ``.env`` the project would receive (2.1) or a file at a path that
+            isn't UTF-8 (1.7); ``assemble`` refuses the build; two snapshot paths would be a file and a directory (4);
+            or a file ``new`` would write is one apply refuses. Nothing has been written.
         OSError: the system won't let fastro read the source or write the target (spec 8: exit 3).
     """
     if same_file(target, tree.root):
@@ -78,14 +78,18 @@ def create(
             f"{shown(str(target))} is the source's own directory, and fastro new won't write over the blueprint it reads, "
             f"{NOTHING} Name another directory."
         )
+    if above := next((parent for parent in target.absolute().parents if file_kind(parent) not in (None, "directory")), None):
+        raise Refused(
+            f"{shown(str(target))} sits under {shown(str(above))}, which is a file, so fastro new can't write a project "
+            "there. Name a directory that isn't under a file."
+        )
     kind = file_kind(target)
     if kind not in (None, "directory"):
         raise Refused(
             f"{shown(str(target))} is a file, and fastro new writes a project into a directory. Name one that's empty "
             "or doesn't exist yet."
         )
-    if kind == "directory" and not force and any(target.iterdir()):
-        raise Refused(f"{shown(str(target))} isn't empty. Name an empty directory, or pass --force to write into this one.")
+    occupied = kind == "directory" and not force and any(target.iterdir())
     contributed = [path for path in tree.files if not any(only.covers(path.text) for only in catalog.info.all_blueprint_only)]
     if odd := next((path.text for path in contributed if not utf8(path.text)), None):
         raise Refused(
@@ -102,6 +106,8 @@ def create(
         built = assemble(tree.root, catalog, selection, tree.files, name, marked)
     except Unbuildable as error:
         raise Refused(str(error)) from None
+    if occupied:
+        _refuse_occupied(target, [*built.changes, *snapshot.snapshot(built.changes, built.origins)])
     try:
         check(built.changes, tree.root, target)
     except ApplyError as error:
@@ -125,6 +131,23 @@ def create(
     except ApplyError as error:
         raise Refused(str(error)) from None
     return Created(tuple(sorted(change.path for change in found)), tuple(replaced))
+
+
+def _refuse_occupied(target: Path, changes: Iterable[Change]) -> None:
+    """Refuse a target that isn't empty, without ``--force``, naming each file ``new`` would write that's already
+    there, sorted by path, or the target itself when none of them is (4)."""
+    there = sorted(
+        path
+        for path in {change.path for change in changes} | {PROJECT_FILE, KEPT_CATALOG, LOCK_FILE}
+        if file_kind(target / path, follow=False) is not None
+    )
+    if not there:
+        raise Refused(f"{shown(str(target))} isn't empty. Name an empty directory, or pass --force to write into this one.")
+    listed, them = overlay.listed(there)
+    raise Refused(
+        f"{shown(str(target))} isn't empty, and fastro new would write over {listed} there, {NOTHING} Name an empty "
+        f"directory, or pass --force to replace {them}."
+    )
 
 
 def _refuse_own_files(tree: Tree, target: Path, paths: Iterable[str]) -> None:

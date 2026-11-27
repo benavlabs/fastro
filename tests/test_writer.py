@@ -205,6 +205,21 @@ def test_a_target_that_s_a_file_is_refused_with_or_without_force(tmp_path: Path)
     assert (tmp_path / "acme").read_text() == "x\n"
 
 
+def test_a_target_under_a_file_is_refused_with_or_without_force(tmp_path: Path) -> None:
+    tree, catalog = _source(tmp_path)
+    (tmp_path / "afile").write_text("mine\n")
+
+    for force in (False, True):
+        _refused(
+            tree,
+            catalog,
+            tmp_path / "afile" / "acme",
+            f"{tmp_path / 'afile' / 'acme'} sits under {tmp_path / 'afile'}, which is a file, so fastro new can't write a "
+            "project there. Name a directory that isn't under a file.",
+            force=force,
+        )
+
+
 def test_a_target_that_s_a_fifo_is_refused(tmp_path: Path) -> None:
     tree, catalog = _source(tmp_path)
     os.mkfifo(tmp_path / "acme")
@@ -224,6 +239,34 @@ def test_a_target_that_isn_t_empty_is_refused_without_force(tmp_path: Path) -> N
         tmp_path / "acme",
         f"{tmp_path / 'acme'} isn't empty. Name an empty directory, or pass --force to write into this one.",
     )
+
+
+def test_a_target_holding_files_new_would_write_is_refused_naming_them_sorted(tmp_path: Path) -> None:
+    tree, catalog = _source(tmp_path)
+    target = tmp_path / "acme"
+    taken = (
+        "fastro.toml",
+        "backend/pyproject.toml",
+        ".fastro/lock.toml",
+        ".fastro/blueprint.toml",
+        ".fastro/.gitattributes",
+        ".fastro/base/files/backend/pyproject.toml.base",
+    )
+    for name in ("notes.txt", *taken[1:]):
+        (target / name).parent.mkdir(parents=True, exist_ok=True)
+        (target / name).write_text("mine\n")
+    (target / "fastro.toml").symlink_to("missing")
+
+    _refused(
+        tree,
+        catalog,
+        target,
+        f"{target} isn't empty, and fastro new would write over .fastro/.gitattributes, "
+        ".fastro/base/files/backend/pyproject.toml.base, .fastro/blueprint.toml, .fastro/lock.toml, "
+        "backend/pyproject.toml and fastro.toml there, so nothing was written. Name an empty directory, or pass --force "
+        "to replace them.",
+    )
+    assert os.readlink(target / "fastro.toml") == "missing"
 
 
 def test_a_env_a_project_would_receive_is_refused_naming_each(tmp_path: Path) -> None:

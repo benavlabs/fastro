@@ -186,6 +186,19 @@ def export_subst(repo: Path, files: Iterable[RepoPath]) -> tuple[RepoPath, ...]:
     return tuple(RepoPath(name) for name in given if prefix + name in marked)
 
 
+def export_subst_in(top: Path, files: Iterable[RepoPath], prefix: str = "") -> tuple[RepoPath, ...]:
+    """Each of ``files``, at ``prefix`` under ``top``, that git's ``export-subst`` attribute is set on itself, by the
+    ``.gitattributes`` files under ``top`` alone: the tree a fetched source was archived as, with ``prefix`` the
+    ``#SUBDIR`` its files sit in (spec 1.7), in the order given.
+
+    Raises:
+        MissingToolError: ``git`` isn't on ``PATH``.
+    """
+    given = [path.text for path in files]
+    marked = _set(top, [prefix + name for name in given], EXPORT_SUBST)
+    return tuple(RepoPath(name) for name in given if prefix + name in marked)
+
+
 def _set(repo: Path, names: Sequence[str], attribute: str) -> set[str]:
     """Which of ``names`` ``attribute`` is set on, by the working tree's ``.gitattributes`` files alone, matched case
     by case as on Linux: never ``core.attributesFile``, the system's attributes, ``$GIT_DIR/info/attributes``, a git

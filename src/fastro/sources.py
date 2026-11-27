@@ -25,7 +25,7 @@ from fastro import apply, tarball
 from fastro.apply import RepositoryError, export_ignored, head_commit, tracked_files
 from fastro.engine import spec
 from fastro.engine.blueprint import readable
-from fastro.engine.files import file_kind, present, unreadable_config
+from fastro.engine.files import file_kind, present, shown, unreadable_config
 from fastro.engine.spec import RepoPath, SpecError
 
 NAMED = {"fastapi-boilerplate": "gh:benavlabs/FastAPI-boilerplate"}
@@ -160,12 +160,15 @@ class Source:
 
 @dataclass(frozen=True)
 class Tree:
-    """A source opened: its root, the files it contributes (relative to the root, sorted), and its commit when it's
-    a git work tree."""
+    """A source opened: its root, the files it contributes (relative to the root, sorted), its commit (a work tree's
+    ``HEAD`` or the fetched one, ``None`` for a ``PATH`` that isn't a work tree), and for a fetched source the ref it
+    resolved to and the top of the tree it was archived as."""
 
     root: Path
     files: tuple[RepoPath, ...]
     commit: str | None
+    ref: str | None = None
+    top: Path | None = None
 
 
 def default_source(environ: Mapping[str, str], blueprint: str | None, given: str | None) -> str:
@@ -182,29 +185,36 @@ def parse(text: str) -> Source:
     """
     name, hash_, subdir_given = text.partition("#")
     if name in UNCONFIRMED:
-        raise SourceError(f"{name!r} is a named blueprint whose repo isn't confirmed yet (1.7). Pass its source with --from.")
+        raise SourceError(
+            f"{shown(name, quoted=True)} is a named blueprint whose repo isn't confirmed yet (1.7). Pass its source "
+            "with --from."
+        )
     written = f"{NAMED[name]}{hash_}{subdir_given}" if name in NAMED else text
     try:
         spec.source(written)
     except SpecError as error:
-        raise SourceError(str(error).replace(repr(written), repr(text), 1)) from None
+        raise SourceError(str(error).replace(repr(written), shown(text, quoted=True), 1)) from None
     where, _, subdir = written.partition("#")
     if where.startswith("gh:"):
         location, _, ref = where.removeprefix("gh:").partition("@")
         if any(part in (".", "..") for part in location.split("/")):
-            raise SourceError(f"{text!r} isn't a source: a gh: source names OWNER/REPO, and neither is . or ..")
+            raise SourceError(
+                f"{shown(text, quoted=True)} isn't a source: a gh: source names OWNER/REPO, and neither is . or .."
+            )
         kind = "gh"
     elif where.startswith(GIT_PREFIXES):
         scheme, _, rest = where.partition("://")
         authority, slash, path = rest.partition("/")
         path, at, ref = path.rpartition("@") if "@" in path else (path, "", "")
         if at and not ref:
-            raise SourceError(f"{text!r} isn't a source: a ref follows @. Name one, or leave out the @.")
+            raise SourceError(f"{shown(text, quoted=True)} isn't a source: a ref follows @. Name one, or leave out the @.")
         location, kind = f"{scheme}://{authority}{slash}{path}", "git"
     elif where.startswith(("/", ".")):
         location, ref, kind = where, "", "path"
     else:
-        raise SourceError(f"{text!r} isn't a named blueprint: use one of {', '.join(NAMED)}, or a source (1.7).")
+        raise SourceError(
+            f"{shown(text, quoted=True)} isn't a named blueprint: use one of {', '.join(NAMED)}, or a source (1.7)."
+        )
     return Source(kind, location, ref or None, subdir or None)
 
 
@@ -233,18 +243,19 @@ def open_path(source: Source, include_untracked: bool = False) -> Tree:
         OSError: the system won't let fastro look (spec 8: exit 3).
     """
     path = Path(source.location)
+    named, at = shown(str(path)), f"#{shown(source.subdir or '')}"
     if not path.exists():
-        raise SourceError(f"{path} doesn't exist. Pass a blueprint repo's directory.")
+        raise SourceError(f"{named} doesn't exist. Pass a blueprint repo's directory.")
     if not path.is_dir():
-        raise SourceError(f"{path} isn't a directory. Pass a blueprint repo's directory.")
+        raise SourceError(f"{named} isn't a directory. Pass a blueprint repo's directory.")
     root = (path / source.subdir).resolve() if source.subdir else path.resolve()
     if not root.is_relative_to(path.resolve()):
-        raise SourceError(f"{path}#{source.subdir} leads outside {path}. Name a directory inside it.")
+        raise SourceError(f"{named}{at} leads outside {named}. Name a directory inside it.")
     if not root.is_dir():
-        raise SourceError(f"{path}#{source.subdir} isn't a directory. Name a directory inside {path}.")
+        raise SourceError(f"{named}{at} isn't a directory. Name a directory inside {named}.")
     catalog = root / CATALOG
     if not present(catalog):
-        raise SourceError(f"{root} has no {CATALOG}. Pass a blueprint repo's directory.")
+        raise SourceError(f"{shown(str(root))} has no {CATALOG}. Pass a blueprint repo's directory.")
     if (reason := unreadable_config(root, CATALOG)) is not None:
         raise SourceError(reason)
     if not _in_work_tree(root):
@@ -252,7 +263,9 @@ def open_path(source: Source, include_untracked: bool = False) -> Tree:
     try:
         commit = head_commit(root)
         if commit is None:
-            raise SourceError(f"{root} is in a git work tree that has no commit yet. Commit it, then run this again.")
+            raise SourceError(
+                f"{shown(str(root))} is in a git work tree that has no commit yet. Commit it, then run this again."
+            )
         files = tracked_files(root, untracked=include_untracked)
     except RepositoryError as error:
         raise SourceError(str(error)) from None
@@ -401,7 +414,7 @@ def _remember(entries: Path, resolved: Resolved, release: bool) -> None:
 
 def _opened(source: Source, resolved: Resolved, tree: Path) -> Tree:
     root = _root(source, resolved, tree)
-    return Tree(root, _every_file(root), resolved.commit)
+    return Tree(root, _every_file(root), resolved.commit, resolved.ref, tree.resolve())
 
 
 def _root(source: Source, resolved: Resolved, tree: Path) -> Path:
