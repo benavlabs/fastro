@@ -727,3 +727,40 @@ def test_a_catalog_this_fastro_cant_use_is_refused_whatever_fastro_toml_holds(re
 
     assert result.exit_code == 3, result.output
     assert result.stderr.startswith(said)
+
+
+@pytest.mark.parametrize("kind", ["fresh", "linux-occupied", "linux-file", "linux-symlink", "linux-above"])
+def test_an_output_directory_at_a_name_that_isn_t_utf_8_is_named_with_escapes(
+    repo: Path, takes_non_utf8_names: bool, kind: str
+) -> None:
+    out = os.fsdecode(b"out\xe9")
+    mode = "nginx" if kind == "linux-above" else "local"
+    if takes_non_utf8_names:
+        if kind == "linux-occupied":
+            (repo / out / "docker-compose.yml").mkdir(parents=True)
+        elif kind == "linux-file":
+            (repo / out).write_text("mine\n")
+        elif kind == "linux-symlink":
+            (repo / out).mkdir()
+            (repo / out / "docker-compose.yml").symlink_to("elsewhere")
+        elif kind == "linux-above":
+            (repo / out).mkdir()
+            (repo / out / "nginx").write_text("mine\n")
+
+    result = _make("deploy", mode, "-o", out)
+
+    said = {
+        "linux-occupied": "out\\xe9/docker-compose.yml isn't a regular file, so fastro make won't replace it.",
+        "linux-file": "out\\xe9 isn't a directory, so fastro make can't write in it.",
+        "linux-symlink": "out\\xe9/docker-compose.yml is a symlink, and fastro make writes nothing through one.",
+        "linux-above": "out\\xe9/nginx isn't a directory, so fastro make can't write nginx/default.conf under it.",
+    }
+    if not takes_non_utf8_names:
+        assert result.exit_code == 3
+        assert result.stderr.endswith("out\\xe9: Illegal byte sequence. Fix that, then run fastro make again.\n")
+    elif kind == "fresh":
+        assert result.exit_code == 0, result.output
+        assert "wrote out\\xe9/docker-compose.yml\n" in result.stdout
+    else:
+        assert result.exit_code == 1
+        assert said[kind] in result.stderr

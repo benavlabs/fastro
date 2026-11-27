@@ -1,6 +1,8 @@
 """``fastro blueprint lint``: a repo's problems as findings, BP001 to BP006, FR002, FR014 and FR016 (spec 2.13, 7, 8)."""
 
+import errno
 import json
+import os
 import shutil
 import subprocess
 from collections.abc import Callable
@@ -2076,3 +2078,52 @@ def test_human_lint_names_a_path_that_isn_t_utf_8_with_escapes_in_every_finding(
     assert "Remove export-subst for backend/caf\\xe9.txt from .gitattributes." in out
     assert "d\\xe9/.env is a committed .env" in out
     assert "git rm --cached d\\xe9/.env" in out
+
+
+@pytest.mark.parametrize("kind", ["missing", "linux-unreadable", "linux-symlink", "linux-clean", "linux-no-git"])
+def test_a_current_directory_at_a_name_that_isn_t_utf_8_is_named_with_escapes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, takes_non_utf8_names: bool, kind: str
+) -> None:
+    odd = tmp_path / os.fsdecode(b"caf\xe9")
+    if not takes_non_utf8_names:
+        with pytest.raises(OSError) as failed:
+            odd.mkdir()
+        assert failed.value.errno == errno.EILSEQ
+        return
+    if kind == "missing":
+        odd.mkdir()
+    else:
+        shutil.copytree(MINI, odd)
+    if kind == "linux-unreadable":
+        (odd / "blueprint.toml").chmod(0)
+    elif kind == "linux-symlink":
+        (tmp_path / "outside.toml").write_text("")
+        (odd / "blueprint.toml").unlink()
+        (odd / "blueprint.toml").symlink_to(tmp_path / "outside.toml")
+    elif kind == "linux-clean":
+        subprocess.run(["git", "-C", str(odd), "init", "-q"], check=True)
+        subprocess.run(["git", "-C", str(odd), "add", "-A"], check=True)
+    monkeypatch.chdir(odd)
+    try:
+        code, out, err = _lint()
+    finally:
+        if kind == "linux-unreadable":
+            (odd / "blueprint.toml").chmod(0o644)
+
+    escaped = f"{tmp_path}/caf\\xe9"
+    if kind == "missing":
+        assert (code, err) == (2, f"error: {escaped} has no blueprint.toml. Run fastro blueprint lint in a blueprint repo.\n")
+    elif kind == "linux-symlink":
+        assert (code, err) == (
+            2,
+            f"error: {escaped}/blueprint.toml leads outside the repo. fastro reads blueprint.toml only as a regular file "
+            "inside the repo.\n",
+        )
+    elif kind == "linux-clean":
+        assert (code, out) == (0, f"ok: blueprint lint found nothing to fix in {escaped}.\n")
+    elif kind == "linux-no-git":
+        assert code == 2
+        assert err.startswith(f"error: {escaped} isn't a git repository: ")
+    else:
+        assert code == 3
+        assert err.startswith(f"error: can't read {escaped}/blueprint.toml: Permission denied.")

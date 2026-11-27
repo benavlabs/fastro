@@ -6,6 +6,7 @@ import os
 import pkgutil
 import re
 import subprocess
+import tempfile
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -159,3 +160,16 @@ def track_bytes(monkeypatch: pytest.MonkeyPatch) -> Callable[[Path, bytes], None
         monkeypatch.setattr("fastro.apply._in_working_tree", lambda path: True)
 
     return track
+
+
+@pytest.fixture(scope="session")
+def takes_non_utf8_names() -> bool:
+    """Whether this file system names a file with bytes UTF-8 can't decode, decided once by trying: Linux does, and
+    macOS refuses. A test reaches a message through such a real file where it can, and asserts what the platform does
+    instead where it can't, so it never skips."""
+    with tempfile.TemporaryDirectory() as parent:
+        try:
+            (Path(parent) / os.fsdecode(b"\xe9")).touch()
+        except OSError:
+            return False
+    return True

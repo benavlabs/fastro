@@ -95,7 +95,7 @@ def _terminal() -> bool:
 def _unreadable(error: OSError | NotInstalled) -> str:
     if isinstance(error, NotInstalled):
         return str(error)
-    where = f"{error.filename}: " if error.filename else ""
+    where = f"{shown(str(error.filename))}: " if error.filename else ""
     return f"{where}{error.strerror or error}. Fix that, then run fastro make again."
 
 

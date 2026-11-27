@@ -1,5 +1,6 @@
 """The commands a blueprint declares, run where fastro finds ``fastro.toml`` (spec 2.9, A6)."""
 
+import errno
 import json
 import os
 import re
@@ -473,3 +474,47 @@ def test_a_fastro_that_isnt_installed_says_so(
     monkeypatch.setattr("fastro.sync.installed_version", missing)
 
     assert _unavailable(repo, capsys) == "warning: fastro isn't installed.\n"
+
+
+def test_a_declared_commands_warning_names_a_directory_that_isn_t_utf_8_with_escapes(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], takes_non_utf8_names: bool
+) -> None:
+    odd = tmp_path / os.fsdecode(b"caf\xe9")
+    if not takes_non_utf8_names:
+        with pytest.raises(OSError) as failed:
+            odd.mkdir()
+        assert failed.value.errno == errno.EILSEQ
+        return
+    shutil.copytree(MINI, odd)
+    (odd / "fastro.toml").chmod(0)
+    try:
+        cli.for_directory(odd, [])
+    finally:
+        (odd / "fastro.toml").chmod(0o644)
+
+    assert capsys.readouterr().err == (
+        f"warning: can't read {tmp_path}/caf\\xe9/fastro.toml: Permission denied, so the declared commands aren't available.\n"
+    )
+
+
+def test_a_directory_fastro_can_t_search_named_with_bytes_that_aren_t_utf_8_is_named_with_escapes(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], takes_non_utf8_names: bool
+) -> None:
+    locked = tmp_path / os.fsdecode(b"caf\xe9")
+    if not takes_non_utf8_names:
+        with pytest.raises(OSError) as failed:
+            locked.mkdir()
+        assert failed.value.errno == errno.EILSEQ
+        return
+    (locked / "inner").mkdir(parents=True)
+    locked.chmod(0o600)
+    try:
+        result = _run(locked / "inner", "db", "baseline")
+    finally:
+        locked.chmod(0o755)
+
+    assert result.exit_code == 2
+    assert capsys.readouterr().err == (
+        f"warning: can't look for fastro.toml in {tmp_path}/caf\\xe9/inner: Permission denied, so no declared commands "
+        "are available.\n"
+    )

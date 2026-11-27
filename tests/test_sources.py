@@ -1,5 +1,6 @@
 """Reading a source (spec 1.7): its kind, the default, named blueprints, the cache, and what a ``PATH`` contributes."""
 
+import os
 import re
 import shutil
 import subprocess
@@ -11,6 +12,8 @@ import pytest
 from fastro.engine.spec import RepoPath
 from fastro.sources import NAMED, Source, SourceError, cache_dir, default_source, open_path, parse
 from fastro.tools import MissingToolError
+
+MINI = Path(__file__).parent / "fixtures" / "blueprints" / "mini"
 
 CATALOG = "blueprint.toml"
 
@@ -270,3 +273,40 @@ def test_a_subdirectory_that_isn_t_a_directory_is_a_usage_error(tmp_path: Path) 
 
     with pytest.raises(SourceError, match=re.escape(f"{root}#sub isn't a directory. Name a directory inside {root}.")):
         open_path(parse(f"{root}#sub"))
+
+
+@pytest.mark.parametrize("kind", ["file", "linux-directory", "linux-no-commit", "linux-untracked", "linux-broken-git"])
+def test_a_path_source_at_a_name_that_isn_t_utf_8_is_named_with_escapes(
+    tmp_path: Path, takes_non_utf8_names: bool, kind: str
+) -> None:
+    odd = tmp_path / os.fsdecode(b"caf\xe9")
+    if takes_non_utf8_names and kind == "file":
+        odd.touch()
+    elif takes_non_utf8_names and kind == "linux-directory":
+        odd.mkdir()
+    elif takes_non_utf8_names:
+        shutil.copytree(MINI, odd)
+    if takes_non_utf8_names and kind in ("linux-no-commit", "linux-untracked"):
+        subprocess.run(["git", "-C", str(odd), "init", "-q"], check=True)
+    if takes_non_utf8_names and kind == "linux-untracked":
+        subprocess.run(["git", "-C", str(odd), "add", "fastro.toml"], check=True)
+        subprocess.run(["git", "-C", str(odd), "-c", "user.email=a@b", "-c", "user.name=a", "commit", "-qm", "x"], check=True)
+    if takes_non_utf8_names and kind == "linux-broken-git":
+        (odd / ".git").write_text("gitdir: /nowhere\n")
+
+    with pytest.raises(SourceError) as caught:
+        open_path(parse(str(odd)))
+
+    escaped = f"{tmp_path}/caf\\xe9"
+    if not takes_non_utf8_names:
+        assert str(caught.value) == f"{escaped} doesn't exist. Pass a blueprint repo's directory."
+    elif kind == "file":
+        assert str(caught.value) == f"{escaped} isn't a directory. Pass a blueprint repo's directory."
+    elif kind == "linux-directory":
+        assert str(caught.value) == f"{escaped} has no blueprint.toml. Pass a blueprint repo's directory."
+    elif kind == "linux-no-commit":
+        assert str(caught.value) == f"{escaped} is in a git work tree that has no commit yet. Commit it, then run this again."
+    elif kind == "linux-untracked":
+        assert str(caught.value).startswith(f"{escaped}/blueprint.toml isn't a file the source contributes: ")
+    else:
+        assert str(caught.value).startswith(f"{escaped} isn't in a git work tree: ")

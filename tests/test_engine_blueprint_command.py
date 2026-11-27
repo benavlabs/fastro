@@ -1,5 +1,6 @@
 """``python -m fastro.engine.blueprint PATH``: track B's early check of its ``blueprint.toml``."""
 
+import os
 import re
 import subprocess
 import sys
@@ -620,3 +621,85 @@ def test_a_catalog_that_is_a_symlink_loop_is_a_usage_error(tmp_path: Path, capsy
         f"error: {repo / 'blueprint.toml'} has symlinks that can't be followed. fastro reads blueprint.toml only as "
         "a regular file inside the repo.\n"
     )
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "missing",
+        "linux-good",
+        "linux-problem",
+        "linux-not-source",
+        "linux-project-problem",
+        "linux-project-toml",
+        "linux-waits",
+        "linux-not-utf-8",
+        "linux-unreadable",
+    ],
+)
+def test_a_path_that_isn_t_utf_8_is_named_with_escapes(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], takes_non_utf8_names: bool, kind: str
+) -> None:
+    odd = tmp_path / os.fsdecode(b"x\xe9")
+    if takes_non_utf8_names:
+        if kind == "missing":
+            odd.mkdir()
+        elif kind == "linux-good":
+            _with_project(odd, PROJECT)
+        elif kind == "linux-problem":
+            _repo(odd, GOOD + "\nbogus = 1\n")
+        elif kind == "linux-not-source":
+            _with_project(odd, PROJECT.replace("source = true\n", ""))
+        elif kind == "linux-project-problem":
+            _with_project(odd, PROJECT.replace('"0.1.0"', '"0.2.0"'))
+        elif kind == "linux-project-toml":
+            _with_project(odd, PROJECT + "bogus = [\n")
+        elif kind == "linux-waits":
+            _with_project(odd, PROJECT, GOOD + "group = 1\n")
+        elif kind == "linux-not-utf-8":
+            _repo(odd, GOOD.encode() + b"# \xff\n")
+        else:
+            _repo(odd, GOOD)
+            (odd / "blueprint.toml").chmod(0)
+    try:
+        code = catalog_check.main([str(odd)])
+    finally:
+        if takes_non_utf8_names and kind == "linux-unreadable":
+            (odd / "blueprint.toml").chmod(0o644)
+
+    out, err = capsys.readouterr()
+    escaped = f"{tmp_path}/x\\xe9"
+    usage = f"Pass a blueprint repo or its blueprint.toml: {catalog_check.COMMAND} PATH\n"
+    if not takes_non_utf8_names:
+        assert (code, err) == (2, f"error: {escaped} doesn't exist. {usage}")
+    elif kind == "missing":
+        assert (code, err) == (2, f"error: {escaped} has no blueprint.toml. {usage}")
+    elif kind == "linux-good":
+        assert code == 0
+        assert out.startswith(f"ok: {escaped}/blueprint.toml is mini 0.1.0,")
+        assert f"\nok: {escaped}/fastro.toml is mini-app," in out
+    elif kind == "linux-problem":
+        assert code == 1
+        assert out.startswith(f"{escaped}/blueprint.toml:")
+    elif kind == "linux-not-source":
+        assert code == 0
+        pinned = f"{escaped}/fastro.toml doesn't set source = true, so it pins .fastro/blueprint.toml, not "
+        assert f"{pinned}{escaped}/blueprint.toml, " in out
+    elif kind == "linux-project-problem":
+        assert code == 1
+        assert f"\n{escaped}/fastro.toml:1: blueprint.version" in out
+    elif kind == "linux-project-toml":
+        assert code == 1
+        assert f"\n{escaped}/fastro.toml:" in out and "isn't valid TOML" in out
+    elif kind == "linux-waits":
+        assert code == 1
+        assert f"{escaped}/fastro.toml is checked once {escaped}/blueprint.toml has no problems." in out
+    elif kind == "linux-not-utf-8":
+        assert code == 1
+        assert out.startswith(f"{escaped}/blueprint.toml:") and "isn't UTF-8 text." in out
+    else:
+        assert (code, err) == (
+            3,
+            f"error: can't read {escaped}/blueprint.toml: Permission denied. Check its permissions, then run "
+            f"{catalog_check.COMMAND} {escaped} again.\n",
+        )

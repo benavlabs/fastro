@@ -1,6 +1,7 @@
 """The suite's own guards: it stops at once as root, and a run with a skipped test fails, naming it."""
 
 import importlib.util
+import os
 import shutil
 import subprocess
 import sys
@@ -70,3 +71,14 @@ def test_a_run_with_no_skipped_test_passes(tmp_path: Path) -> None:
 
     assert done.returncode == 0, done.stdout
     assert "no skipped tests" not in done.stdout
+
+
+def test_the_non_utf_8_probe_matches_what_tmp_path_allows(tmp_path: Path, takes_non_utf8_names: bool) -> None:
+    try:
+        (tmp_path / os.fsdecode(b"caf\xe9")).touch()
+    except OSError:
+        created = False
+    else:
+        created = True
+
+    assert created is takes_non_utf8_names

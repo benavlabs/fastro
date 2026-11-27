@@ -10,7 +10,7 @@ from fastro import sync as syncing
 from fastro.engine import project
 from fastro.engine.blueprint import Command
 from fastro.engine.catalog_check import read_text
-from fastro.engine.files import present, unreadable_config
+from fastro.engine.files import present, shown, unreadable_config
 from fastro.engine.problems import CatalogError
 from fastro.engine.resolve import SelectionError, select
 from fastro.engine.spec import RepoPath
@@ -43,7 +43,8 @@ def find(start: Path) -> Path | None:
                 return candidate
         except OSError as error:
             raise Unavailable(
-                f"can't look for fastro.toml in {candidate}: {error.strerror}, so no declared commands are available."
+                f"can't look for fastro.toml in {shown(str(candidate))}: {error.strerror}, so no declared commands are "
+                "available."
             ) from None
     return None
 
@@ -70,7 +71,7 @@ def load(root: Path) -> Declared:
         selection = select(catalog, loaded.features, loaded.app.requires, loaded.options)
     except OSError as error:
         raise Unavailable(
-            f"can't read {error.filename}: {error.strerror}, so the declared commands aren't available."
+            f"can't read {shown(str(error.filename))}: {error.strerror}, so the declared commands aren't available."
         ) from None
     except CatalogError as error:
         raise Unavailable(

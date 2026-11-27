@@ -1,5 +1,6 @@
 """``fastro sync`` in a ``source = true`` repo: the wiring only, written, deleted or diffed (spec 3, 8; rev 1.30)."""
 
+import errno
 import os
 import shutil
 from collections.abc import Callable
@@ -881,3 +882,44 @@ def test_two_catalog_refs_binding_one_name_are_refused_at_the_later_in_blueprint
         "too.\n  Give it, or what it clashes with, an alias nothing else in that file binds.\n"
     )
     assert _tree(repo) == before
+
+
+@pytest.mark.parametrize("kind", ["missing", "linux-unreadable", "linux-symlink"])
+def test_a_current_directory_at_a_name_that_isn_t_utf_8_is_named_with_escapes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, takes_non_utf8_names: bool, kind: str
+) -> None:
+    odd = tmp_path / os.fsdecode(b"caf\xe9")
+    if not takes_non_utf8_names:
+        with pytest.raises(OSError) as failed:
+            odd.mkdir()
+        assert failed.value.errno == errno.EILSEQ
+        return
+    if kind == "missing":
+        odd.mkdir()
+    else:
+        shutil.copytree(MINI, odd)
+    if kind == "linux-unreadable":
+        (odd / "fastro.toml").chmod(0)
+    elif kind == "linux-symlink":
+        (tmp_path / "outside.toml").write_text("")
+        (odd / "fastro.toml").unlink()
+        (odd / "fastro.toml").symlink_to(tmp_path / "outside.toml")
+    monkeypatch.chdir(odd)
+    try:
+        code, out, err = _sync()
+    finally:
+        if kind == "linux-unreadable":
+            (odd / "fastro.toml").chmod(0o644)
+
+    escaped = f"{tmp_path}/caf\\xe9"
+    if kind == "missing":
+        assert (code, err) == (2, f"error: {escaped} has no fastro.toml. Run fastro sync in a blueprint repo or a project.\n")
+    elif kind == "linux-symlink":
+        assert (code, err) == (
+            2,
+            f"error: {escaped}/fastro.toml leads outside the repo. fastro reads fastro.toml only as a regular file inside "
+            "the repo.\n",
+        )
+    else:
+        assert code == 3
+        assert err.startswith(f"error: can't read {escaped}/fastro.toml: Permission denied.")

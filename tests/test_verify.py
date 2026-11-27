@@ -1,5 +1,6 @@
 """``fastro blueprint verify``'s harness: which sets, each built through the engine, and the drill's report (A4 8a)."""
 
+import errno
 import json
 import os
 import shutil
@@ -1469,3 +1470,71 @@ def test_a_build_takes_no_notice_of_a_path_that_isn_t_utf_8_it_wouldn_t_copy(
     track_bytes(repo, b"backend/src/modules/billing/caf\xe9.py")
 
     assert (build(repo, CATALOG, (), tmp_path / "build") / "backend").is_dir()
+
+
+@pytest.mark.parametrize("kind", ["missing", "linux-unreadable", "linux-symlink"])
+def test_a_current_directory_at_a_name_that_isn_t_utf_8_is_named_with_escapes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, takes_non_utf8_names: bool, kind: str
+) -> None:
+    odd = tmp_path / os.fsdecode(b"caf\xe9")
+    if not takes_non_utf8_names:
+        with pytest.raises(OSError) as failed:
+            odd.mkdir()
+        assert failed.value.errno == errno.EILSEQ
+        return
+    if kind == "missing":
+        odd.mkdir()
+    else:
+        shutil.copytree(MINI, odd)
+    if kind == "linux-unreadable":
+        (odd / "blueprint.toml").chmod(0)
+    elif kind == "linux-symlink":
+        (tmp_path / "outside.toml").write_text("")
+        (odd / "blueprint.toml").unlink()
+        (odd / "blueprint.toml").symlink_to(tmp_path / "outside.toml")
+    monkeypatch.chdir(odd)
+    try:
+        code, out, err = _verify_cli()
+    finally:
+        if kind == "linux-unreadable":
+            (odd / "blueprint.toml").chmod(0o644)
+
+    escaped = f"{tmp_path}/caf\\xe9"
+    if kind == "missing":
+        assert (code, err) == (2, f"error: {escaped} has no blueprint.toml. Run fastro blueprint verify in a blueprint repo.\n")
+    elif kind == "linux-symlink":
+        assert (code, err) == (
+            2,
+            f"error: {escaped}/blueprint.toml leads outside the repo. fastro reads blueprint.toml only as a regular file "
+            "inside the repo.\n",
+        )
+    else:
+        assert (code, err) == (
+            3,
+            f"error: {escaped}/blueprint.toml: Permission denied. Fix that, then run fastro blueprint verify again.\n",
+        )
+
+
+def test_a_current_directory_at_a_name_that_isn_t_utf_8_fastro_can_t_search_is_named_with_escapes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, takes_non_utf8_names: bool
+) -> None:
+    odd = tmp_path / os.fsdecode(b"caf\xe9")
+    if not takes_non_utf8_names:
+        with pytest.raises(OSError) as failed:
+            odd.mkdir()
+        assert failed.value.errno == errno.EILSEQ
+        return
+    shutil.copytree(MINI, odd)
+    monkeypatch.chdir(odd)
+    odd.chmod(0o600)
+    try:
+        code, _, err = _verify_cli()
+    finally:
+        odd.chmod(0o755)
+
+    escaped = f"{tmp_path}/caf\\xe9"
+    assert (code, err) == (
+        3,
+        f"error: can't read {escaped}/blueprint.toml: Permission denied. Check its permissions, then run fastro "
+        "blueprint verify again.\n",
+    )

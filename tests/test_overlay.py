@@ -393,3 +393,21 @@ def test_an_overlay_clash_with_another_source_names_a_path_that_isn_t_utf_8_with
         overlay.check([Change("copy", _odd(planned))], overlaid, (), {_odd(planned): "core"})
 
     assert str(caught.value).startswith(message)
+
+
+def test_an_overlay_template_at_a_name_that_isn_t_utf_8_is_named_with_escapes(
+    tmp_path: Path, takes_non_utf8_names: bool
+) -> None:
+    root, catalog = _repo(tmp_path, {})
+    name = "overlay/l" + os.fsdecode(b"\xe9") + ".j2"
+    if takes_non_utf8_names:
+        (root / "overlay").mkdir(exist_ok=True)
+        (root / name).symlink_to("elsewhere")
+
+    with pytest.raises(overlay.OverlayError) as caught:
+        overlay.files(root, catalog, [RepoPath(name)], {})
+
+    if takes_non_utf8_names:
+        assert str(caught.value).startswith("overlay/l\\xe9.j2 is a symlink, and a project gets none from its source")
+    else:
+        assert str(caught.value).startswith("overlay/l\\xe9.j2 leads to nothing. fastro reads an overlay template only")

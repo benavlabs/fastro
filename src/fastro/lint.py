@@ -61,7 +61,9 @@ class Unreadable(Exception):
     """A file lint needs can't be read (spec 8: exit 3)."""
 
     def __init__(self, file: Path, error: OSError) -> None:
-        super().__init__(f"can't read {file}: {error.strerror}. Check its permissions, then run fastro blueprint lint again.")
+        super().__init__(
+            f"can't read {shown(str(file))}: {error.strerror}. Check its permissions, then run fastro blueprint lint again."
+        )
 
 
 @dataclass(frozen=True, order=True)
@@ -134,7 +136,7 @@ def lint(root: Path) -> Report:
     except OSError as error:
         raise Unreadable(file, error) from None
     if not there:
-        raise UsageError(f"{root} has no {CATALOG_FILE}. Run fastro blueprint lint in a blueprint repo.")
+        raise UsageError(f"{shown(str(root))} has no {CATALOG_FILE}. Run fastro blueprint lint in a blueprint repo.")
     for name in (CATALOG_FILE, "fastro.toml"):
         try:
             refused = unreadable_config(root, name)
@@ -196,7 +198,7 @@ def lint(root: Path) -> Report:
 def human(report: Report, root: Path) -> list[str]:
     """The report as lines: each finding, its code before its key, then a count, or one line when there's nothing."""
     if not report.findings:
-        return [f"ok: blueprint lint found nothing to fix in {root}."]
+        return [f"ok: blueprint lint found nothing to fix in {shown(str(root))}."]
     lines = []
     for finding in report.findings:
         lines.append(f"{finding.file}:{finding.line}: {finding.code} {finding.message}")

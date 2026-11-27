@@ -90,7 +90,7 @@ def tracked_files(repo: Path, untracked: bool = False, exported: bool = True) ->
         errors=NAMES,
     )
     if listed.returncode != 0:
-        raise RepositoryError(f"{repo} isn't a git repository: {listed.stderr.strip()}")
+        raise RepositoryError(f"{shown(str(repo))} isn't a git repository: {listed.stderr.strip()}")
     top, prefix = _place(repo)
     listed_names = {name.rstrip("/") for name in listed.stdout.split("\0") if name}
     names = sorted(name for name in listed_names if _in_working_tree(repo / name))
@@ -114,7 +114,7 @@ def gitlinks(repo: Path) -> frozenset[str]:
         [git, "-C", str(repo), "ls-files", "-z", "--stage"], capture_output=True, text=True, encoding="utf-8", errors=NAMES
     )
     if listed.returncode != 0:
-        raise RepositoryError(f"{repo} isn't a git repository: {listed.stderr.strip()}")
+        raise RepositoryError(f"{shown(str(repo))} isn't a git repository: {listed.stderr.strip()}")
     modes: dict[str, set[str]] = {}
     for entry in filter(None, listed.stdout.split("\0")):
         stage, name = entry.split("\t", 1)
@@ -154,7 +154,7 @@ def _place(repo: Path) -> tuple[Path, str]:
         errors=NAMES,
     )
     if where.returncode != 0:
-        raise RepositoryError(f"{repo} isn't in a git work tree: {where.stderr.strip()}")
+        raise RepositoryError(f"{shown(str(repo))} isn't in a git work tree: {where.stderr.strip()}")
     top, prefix = where.stdout.split("\n")[:2]
     return Path(top), prefix
 

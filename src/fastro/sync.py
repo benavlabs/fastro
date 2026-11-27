@@ -9,7 +9,7 @@ from pathlib import Path
 from fastro.apply import Change
 from fastro.engine import blueprint, catalog_check, envfile, project
 from fastro.engine.blueprint import Blueprint, Contributions, ExtendingCatalogError
-from fastro.engine.files import breaks_the_rule, file_kind, present, unreadable, unreadable_config
+from fastro.engine.files import breaks_the_rule, file_kind, present, shown, unreadable, unreadable_config
 from fastro.engine.plan import plan
 from fastro.engine.positions import KeyPath
 from fastro.engine.problems import CatalogError
@@ -51,7 +51,9 @@ class Unreadable(Exception):
     """A file ``sync`` needs can't be read (spec 8: exit 3)."""
 
     def __init__(self, file: Path, error: OSError, command: str = "sync") -> None:
-        super().__init__(f"can't read {file}: {error.strerror}. Check its permissions, then run fastro {command} again.")
+        super().__init__(
+            f"can't read {shown(str(file))}: {error.strerror}. Check its permissions, then run fastro {command} again."
+        )
 
 
 @dataclass(frozen=True)
@@ -78,7 +80,7 @@ def load_source(root: Path, command: str = "sync") -> Source:
     toml = root / "fastro.toml"
     if not _present(toml, command):
         where = "a blueprint repo or a project" if command == "sync" else "a blueprint repo"
-        raise UsageError(f"{root} has no fastro.toml. Run fastro {command} in {where}.")
+        raise UsageError(f"{shown(str(root))} has no fastro.toml. Run fastro {command} in {where}.")
     if (refused := _refused(root, "fastro.toml", command)) is not None:
         raise UsageError(refused)
     file = root / "blueprint.toml"

@@ -2,6 +2,7 @@
 ``.fastro/blueprint.toml``, the lock with each file's origin and sha256, and the base snapshot, every refusal made
 before anything is written, and ``--force`` replacing only what it writes."""
 
+import errno
 import hashlib
 import os
 import shutil
@@ -486,3 +487,54 @@ def test_new_into_the_source_spelled_another_way_is_refused_where_the_file_syste
         _create(tree, catalog, alias, force=True)
 
     assert _files(tree.root) == before
+
+
+ODD = os.fsdecode(b"\xe9")
+
+
+@pytest.mark.parametrize(
+    "kind",
+    ["occupied", "file", "linux-named", "linux-under-a-file", "linux-source-dir", "linux-own-file"],
+)
+def test_a_target_at_a_name_that_isn_t_utf_8_is_named_with_escapes(
+    tmp_path: Path, takes_non_utf8_names: bool, kind: str
+) -> None:
+    if not takes_non_utf8_names:
+        tree, catalog = _source(tmp_path)
+        with pytest.raises(OSError) as failed:
+            _create(tree, catalog, tmp_path / f"acm{ODD}")
+        assert failed.value.errno == errno.EILSEQ
+        return
+    parent = str(tmp_path)
+    force = False
+    if kind in ("linux-source-dir", "linux-own-file"):
+        extra = {**EXTRA, "frontend/backend/pyproject.toml": "x\n"} if kind == "linux-own-file" else EXTRA
+        tree, catalog = _source(tmp_path / f"caf{ODD}", extra)
+        target, force = (tree.root, False) if kind == "linux-source-dir" else (tree.root / "frontend", True)
+    else:
+        tree, catalog = _source(tmp_path)
+        target = tmp_path / f"acm{ODD}"
+        if kind == "occupied":
+            target.mkdir()
+            (target / "notes.txt").write_text("mine\n")
+        elif kind == "file":
+            target.write_text("mine\n")
+        elif kind == "linux-named":
+            target.mkdir()
+            (target / "fastro.toml").write_text("mine\n")
+        else:
+            (tmp_path / f"f{ODD}").write_text("mine\n")
+            target = tmp_path / f"f{ODD}" / "proj"
+
+    with pytest.raises(Refused) as caught:
+        _create(tree, catalog, target, force=force)
+
+    expected = {
+        "occupied": f"{parent}/acm\\xe9 isn't empty. Name an empty directory, or pass --force to write into this one.",
+        "file": f"{parent}/acm\\xe9 is a file, and fastro new writes a project into a directory.",
+        "linux-named": f"{parent}/acm\\xe9 isn't empty, and fastro new would write over fastro.toml there,",
+        "linux-under-a-file": f"{parent}/f\\xe9/proj sits under {parent}/f\\xe9, which is a file,",
+        "linux-source-dir": f"{parent}/caf\\xe9/mini is the source's own directory,",
+        "linux-own-file": f"{parent}/caf\\xe9/mini/frontend/backend/pyproject.toml is one of the source's own files,",
+    }
+    assert str(caught.value).startswith(expected[kind])

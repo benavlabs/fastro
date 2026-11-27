@@ -270,7 +270,7 @@ def check(output: Path, files: Iterable[File]) -> None:
     """
     kind = file_kind(output)
     if kind not in (None, "directory"):
-        raise Refused(f"{output} isn't a directory, so fastro make can't write in it.")
+        raise Refused(f"{shown(str(output))} isn't a directory, so fastro make can't write in it.")
     for file in files:
         current = output
         parts = file.path.split("/")

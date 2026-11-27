@@ -106,4 +106,6 @@ def unreadable_config(root: Path, name: str) -> str | None:
             open (spec 1.10, 8).
     """
     reason = breaks_the_rule(root, name) if present(root / name) else None
-    return f"{root / name} {reason}. fastro reads {name} only as a regular file inside the repo." if reason else None
+    return (
+        f"{shown(str(root / name))} {reason}. fastro reads {name} only as a regular file inside the repo." if reason else None
+    )

@@ -272,8 +272,8 @@ def open_path(source: Source, include_untracked: bool = False) -> Tree:
     if RepoPath(CATALOG) not in files:
         fix = "Track it." if include_untracked else "Track it, or pass --include-untracked for one git doesn't track or ignore."
         raise SourceError(
-            f"{catalog} isn't a file the source contributes: git doesn't track it, git ignores it, or export-ignore marks "
-            f"it (1.7). {fix}"
+            f"{shown(str(catalog))} isn't a file the source contributes: git doesn't track it, git ignores it, or "
+            f"export-ignore marks it (1.7). {fix}"
         )
     return Tree(root, files, commit)
 
@@ -425,7 +425,7 @@ def _root(source: Source, resolved: Resolved, tree: Path) -> Path:
     if file_kind(root) != "directory":
         raise FetchError(f"{label} isn't a directory in the tree of {resolved.commit}. Name one that is.")
     if not present(root / CATALOG):
-        raise FetchError(f"{label} has no {CATALOG} at {root}. Name a ref or #SUBDIR that holds one.")
+        raise FetchError(f"{label} has no {CATALOG} at {shown(str(root))}. Name a ref or #SUBDIR that holds one.")
     if (reason := unreadable_config(root, CATALOG)) is not None:
         raise FetchError(reason)
     return root

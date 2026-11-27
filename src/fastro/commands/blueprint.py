@@ -13,7 +13,7 @@ from .. import verify as verifying
 from ..apply import ApplyError, RepositoryError
 from ..engine import catalog_check
 from ..engine.blueprint import IncompatibleCatalog
-from ..engine.files import present, unreadable_config
+from ..engine.files import present, shown, unreadable_config
 from ..engine.problems import CatalogError
 from ..tools import MissingToolError, NotInstalled, installed_version, require
 
@@ -62,12 +62,15 @@ def verify(
         there, refused = present(file), unreadable_config(root, "blueprint.toml")
     except OSError as error:
         typer.echo(
-            f"error: can't read {file}: {error.strerror}. Check its permissions, then run fastro blueprint verify again.",
+            f"error: can't read {shown(str(file))}: {error.strerror}. Check its permissions, then run fastro blueprint "
+            "verify again.",
             err=True,
         )
         raise typer.Exit(3) from None
     if not there:
-        typer.echo(f"error: {root} has no blueprint.toml. Run fastro blueprint verify in a blueprint repo.", err=True)
+        typer.echo(
+            f"error: {shown(str(root))} has no blueprint.toml. Run fastro blueprint verify in a blueprint repo.", err=True
+        )
         raise typer.Exit(2)
     if refused is not None:
         typer.echo(f"error: {refused}", err=True)
@@ -95,7 +98,7 @@ def verify(
         typer.echo(f"error: fastro blueprint verify builds and checks through {missing.tool}, which isn't on PATH.", err=True)
         raise typer.Exit(3) from None
     except OSError as error:
-        where = f"{error.filename}: " if error.filename else ""
+        where = f"{shown(str(error.filename))}: " if error.filename else ""
         typer.echo(f"error: {where}{error.strerror or error}. Fix that, then run fastro blueprint verify again.", err=True)
         raise typer.Exit(3) from None
     except NotInstalled as error:
