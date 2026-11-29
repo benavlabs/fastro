@@ -108,14 +108,14 @@ def parse(catalog: Blueprint, args: Sequence[str]) -> Request:
         raise UsageError("fastro make module comes with make module's own arguments, which aren't here yet.")
     if generator is None:
         known = ", ".join(sorted(set(catalog.generators) - {MODULE_GENERATOR})) or "none"
-        raise UsageError(f"{name!r} isn't a generator this blueprint declares. Its generators: {known}.")
+        raise UsageError(f"{shown(name, quoted=True)} isn't a generator this blueprint declares. Its generators: {known}.")
     taken = flags(generator)
     rest = list(args[1:])
     mode = None
     if generator.modes and rest and not rest[0].startswith("-"):
         mode = rest.pop(0)
         if mode not in generator.modes:
-            raise UsageError(f"{mode!r} isn't a mode of {name}. Its modes: {', '.join(generator.modes)}.")
+            raise UsageError(f"{shown(mode, quoted=True)} isn't a mode of {name}. Its modes: {', '.join(generator.modes)}.")
     elif generator.modes and HELP not in rest:
         raise UsageError(f"fastro make {name} takes a mode first: {', '.join(generator.modes)}.")
     request = _flags(generator, mode, rest, taken)
@@ -133,10 +133,10 @@ def _flags(generator: Generator, mode: str | None, rest: list[str], taken: Mappi
         flag, equals, inline = token.partition("=") if token.startswith("--") else (token, "", "")
         flag = {short: long for short, long in (OUTPUT, FORCE, YES)}.get(flag, flag)
         if not flag.startswith("-"):
-            raise UsageError(f"fastro make {generator.name} doesn't take {token!r}.")
+            raise UsageError(f"fastro make {generator.name} doesn't take {shown(token, quoted=True)}.")
         key = taken[flag][0].name if flag in taken else flag
         if key in seen:
-            raise UsageError(f"{token} is given twice.")
+            raise UsageError(f"{shown(token)} is given twice.")
         seen.add(key)
         if flag == OUTPUT[1]:
             own["output"] = _value(flag, equals, inline, rest)
@@ -153,7 +153,9 @@ def _flags(generator: Generator, mode: str | None, rest: list[str], taken: Mappi
             else:
                 given[param.name] = _checked(param, flag, _value(flag, equals, inline, rest))
         else:
-            raise UsageError(f"fastro make {generator.name} doesn't take {flag}. Run fastro make {generator.name} --help.")
+            raise UsageError(
+                f"fastro make {generator.name} doesn't take {shown(flag)}. Run fastro make {generator.name} --help."
+            )
     values = {name: given.get(name, param.default) for name, param in generator.params.items()}
     return Request(
         generator,

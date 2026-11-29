@@ -312,6 +312,26 @@ USAGE = [
     (["deploy", "local", "--internal-subnet", "*"], "--internal-subnet: '*' isn't a network address"),
     (["deploy", "prod", "--internal-subnet", "10.0.0.0/7"], "--internal-subnet: '10.0.0.0/7' is wider than max_prefix"),
     (["deploy", "local", "--force=yes"], "--force takes no value."),
+    (["n\udce9pe"], "'n\\xe9pe' isn't a generator this blueprint declares. Its generators: deploy."),
+    (["deploy", "sp\udce9ce"], "'sp\\xe9ce' isn't a mode of deploy. Its modes: local, prod, nginx."),
+    (["deploy", "local", "extr\udce9"], "fastro make deploy doesn't take 'extr\\xe9'."),
+    (
+        ["deploy", "local", "--wok\udce9rs", "8"],
+        "fastro make deploy doesn't take --wok\\xe9rs. Run fastro make deploy --help.",
+    ),
+    (["deploy", "local", "--workers", "2", "--workers=\udce9"], "--workers=\\xe9 is given twice."),
+    (
+        ["deploy", "local", "--workers", "m\udce9ny"],
+        "--workers: 'm\\xe9ny' isn't an integer: give an optional '-' and ASCII digits.",
+    ),
+    (
+        ["deploy", "prod", "--internal-subnet", "fd00::%\udce9/32"],
+        "--internal-subnet: 'fd00::%\\xe9/32' is wider than max_prefix",
+    ),
+    (
+        ["deploy", "local", "--internal-subnet", "10.0.0.\udce9/24"],
+        "--internal-subnet: '10.0.0.\\xe9/24' isn't a network address",
+    ),
 ]
 
 
@@ -778,3 +798,27 @@ def test_a_failing_attribute_check_exits_3_with_fastro_s_message(
         "",
         f"error: git can't check the attributes of the files in {repo.resolve()}: fatal: check-attr broke\n",
     )
+
+
+def test_a_choice_given_on_the_command_line_that_isn_t_utf_8_is_named_with_escapes(repo: Path) -> None:
+    _append(repo, '\n[generators.deploy.params.flavor]\ntype = "choice"\nchoices = ["plain", "rich"]\ndefault = "plain"\n')
+
+    result = _make("deploy", "local", "--flavor", "r\udce9ch", "-o", "out")
+
+    assert (result.exit_code, result.stderr) == (
+        2,
+        "error: --flavor: 'r\\xe9ch' isn't one of the choices: 'plain', 'rich'.\n",
+    )
+    assert not (repo / "out").exists()
+
+
+def test_a_public_network_given_to_a_private_only_param_is_named_with_escapes(repo: Path) -> None:
+    _append(repo, '\n[generators.deploy.params.inner]\ntype = "cidr"\nprivate_only = true\ndefault = "10.0.0.0/24"\n')
+
+    result = _make("deploy", "local", "--inner", "2600::%\udce9/64", "-o", "out")
+
+    assert (result.exit_code, result.stderr) == (
+        2,
+        "error: --inner: '2600::%\\xe9/64' isn't a private network, and private_only is set.\n",
+    )
+    assert not (repo / "out").exists()

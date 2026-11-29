@@ -1552,3 +1552,13 @@ def test_a_failing_attribute_check_exits_3_with_fastro_s_message(
         "",
         f"error: git can't check the attributes of the files in {repo.resolve()}: fatal: check-attr broke\n",
     )
+
+
+def test_a_set_name_that_isn_t_utf_8_is_named_with_escapes(repo: Path, uv: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(repo)
+
+    code, out, err = _verify_cli("n\udce9pe")
+
+    assert (code, out) == (2, "")
+    assert err == "error: 'n\\xe9pe' isn't a verify set. The sets are queues, minimal, full, everything.\n"
+    assert _calls(uv) == []

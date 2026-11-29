@@ -21,7 +21,7 @@ from fastro.assembly import Unbuildable as Unbuildable
 from fastro.assembly import assemble
 from fastro.engine import catalog_check, envfile
 from fastro.engine.blueprint import Blueprint
-from fastro.engine.files import breaks_the_rule, file_kind
+from fastro.engine.files import breaks_the_rule, file_kind, shown
 from fastro.engine.plan import starting_lock
 from fastro.engine.problems import CatalogError
 from fastro.engine.resolve import Selection, select
@@ -167,7 +167,7 @@ def unknown(catalog: Blueprint, names: Sequence[str]) -> None:
     sets = verify_sets(catalog)
     for name in names:
         if name not in sets:
-            raise UnknownSet(f"{name!r} isn't a verify set. The sets are {', '.join(sets)}.")
+            raise UnknownSet(f"{shown(name, quoted=True)} isn't a verify set. The sets are {', '.join(sets)}.")
 
 
 def report(result: Result) -> str:

@@ -20,6 +20,7 @@ from packaging.version import Version
 
 from fastro.engine import conditions, references, spec
 from fastro.engine.conditions import Condition
+from fastro.engine.files import shown
 from fastro.engine.positions import KeyPath
 from fastro.engine.problems import CatalogError, Document, Problem, read
 from fastro.engine.spec import Ref, RepoPath, SpecError
@@ -1368,7 +1369,7 @@ def param_value(param: Param, text: str) -> str | int:
     """
     if param.type == "int":
         if re.fullmatch(r"-?[0-9]+", text) is None:
-            raise SpecError(f"{text!r} isn't an integer: give an optional '-' and ASCII digits.")
+            raise SpecError(f"{shown(text, quoted=True)} isn't an integer: give an optional '-' and ASCII digits.")
         return int(text)
     if param.type == "choice":
         return _in(param.choices)(text)
@@ -1382,17 +1383,19 @@ def _network(text: str, private_only: bool, max_prefix: Prefix | None) -> str:
     try:
         network = ipaddress.ip_network(text, strict=True)
     except ValueError:
-        raise SpecError(f"{text!r} isn't a network address, such as '172.31.240.0/24'.") from None
+        raise SpecError(f"{shown(text, quoted=True)} isn't a network address, such as '172.31.240.0/24'.") from None
     if private_only and not network.is_private:
-        raise SpecError(f"{text!r} isn't a private network, and private_only is set.")
+        raise SpecError(f"{shown(text, quoted=True)} isn't a private network, and private_only is set.")
     limit = max_prefix.limit(network.version) if max_prefix is not None else None
     if limit is not None and limit > network.max_prefixlen:
         raise SpecError(
-            f"{text!r} is an IPv4 network, and max_prefix = {limit} needs an IPv6 one, since IPv4 prefixes stop at /32."
+            f"{shown(text, quoted=True)} is an IPv4 network, and max_prefix = {limit} needs an IPv6 one, since IPv4 "
+            "prefixes stop at /32."
         )
     if limit is not None and network.prefixlen < limit:
         raise SpecError(
-            f"{text!r} is wider than max_prefix allows: it's /{network.prefixlen}, and this param takes /{limit} or longer."
+            f"{shown(text, quoted=True)} is wider than max_prefix allows: it's /{network.prefixlen}, and this param "
+            f"takes /{limit} or longer."
         )
     return text
 
@@ -1475,7 +1478,7 @@ def _cardinality(text: str) -> str:
 
 
 def _not_a_choice(text: str, choices: tuple[str, ...]) -> str:
-    return f"{text!r} isn't one of the choices: {', '.join(map(repr, choices))}."
+    return f"{shown(text, quoted=True)} isn't one of the choices: {', '.join(map(repr, choices))}."
 
 
 def _in(choices: tuple[str, ...]) -> Callable[[str], str]:
