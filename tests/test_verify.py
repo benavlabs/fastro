@@ -1538,3 +1538,18 @@ def test_a_current_directory_at_a_name_that_isn_t_utf_8_fastro_can_t_search_is_n
         f"error: can't read {escaped}/blueprint.toml: Permission denied. Check its permissions, then run fastro "
         "blueprint verify again.\n",
     )
+
+
+def test_a_failing_attribute_check_exits_3_with_fastro_s_message(
+    repo: Path, uv: Path, failing_git: Callable[..., str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(repo)
+    monkeypatch.setenv("PATH", failing_git("check-attr"))
+
+    code, out, err = _verify_cli("minimal")
+
+    assert (code, out, err) == (
+        3,
+        "",
+        f"error: git can't check the attributes of the files in {repo.resolve()}: fatal: check-attr broke\n",
+    )

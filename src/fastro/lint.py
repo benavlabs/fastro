@@ -124,6 +124,7 @@ def lint(root: Path) -> Report:
         UsageError: ``root`` has no ``blueprint.toml``, isn't a git repository, or has a ``blueprint.toml`` or
             ``fastro.toml`` fastro may not read (spec 1.10).
         MissingToolError: ``git`` isn't on ``PATH``.
+        AttributesError: git fails to check the attributes of the repo's files.
         Unreadable: ``blueprint.toml``, ``fastro.toml``, a module file, ``pyproject.toml`` or ``.env.example`` can't be
             opened.
         IncompatibleCatalog: the catalog is for another version of fastro.

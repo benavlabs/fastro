@@ -10,7 +10,7 @@ import typer
 from .. import lint as linting
 from .. import sync as syncing
 from .. import verify as verifying
-from ..apply import ApplyError, RepositoryError
+from ..apply import ApplyError, AttributesError, RepositoryError
 from ..engine import catalog_check
 from ..engine.blueprint import IncompatibleCatalog
 from ..engine.files import present, shown, unreadable_config
@@ -30,7 +30,7 @@ def lint(json_: bool = typer.Option(False, "--json", help="Print spec 7's lint d
     except linting.UsageError as error:
         typer.echo(f"error: {error}", err=True)
         raise typer.Exit(2) from None
-    except (linting.Unreadable, syncing.Extending, NotInstalled) as error:
+    except (linting.Unreadable, syncing.Extending, NotInstalled, AttributesError) as error:
         typer.echo(f"error: {error}", err=True)
         raise typer.Exit(3) from None
     except MissingToolError as missing:
@@ -85,7 +85,7 @@ def verify(
             typer.echo(str(problem), err=True)
         typer.echo("Fix these first: fastro blueprint lint lists them all.", err=True)
         raise typer.Exit(3 if isinstance(error, IncompatibleCatalog) else 1) from None
-    except syncing.Extending as error:
+    except (syncing.Extending, AttributesError) as error:
         typer.echo(f"error: {error}", err=True)
         raise typer.Exit(3) from None
     except (verifying.Unbuildable, ApplyError) as error:

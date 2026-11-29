@@ -36,6 +36,7 @@ VERBATIM = {"make"}
 ORDER = ("new", "make", "env", "sync", "blueprint")
 BUILT_IN_ANYWAY = {("env", "secret"), ("env", "validate")}
 REPORTS_THE_CATALOG = {"sync", "blueprint", "make"}
+NOT_THE_PROJECT = {"new"}
 NO_COMMANDS = "this repo's declared commands aren't available, so there's no validator to run."
 NOT_DECLARED = "this selection has no env validate command, so there's no validator to run."
 UV_INSTALL_URL = "https://docs.astral.sh/uv/getting-started/installation/"
@@ -100,13 +101,13 @@ def for_directory(start: Path, argv: Sequence[str]) -> typer.Typer:
     repo, found by looking for ``fastro.toml`` from ``start`` upward.
 
     When the repo's declared commands can't be added, it warns on stderr, unless ``argv`` runs a command that reports
-    the problem itself.
+    the problem itself or one that doesn't read the repo.
     """
     try:
         root = _declared.find(start)
         found = _declared.load(root) if root is not None else None
     except _declared.Unavailable as error:
-        if not argv or argv[0] not in REPORTS_THE_CATALOG:
+        if not argv or argv[0] not in REPORTS_THE_CATALOG | NOT_THE_PROJECT:
             _warn(str(error))
         return _built({}, NO_COMMANDS)
     if found is None:

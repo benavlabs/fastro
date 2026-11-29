@@ -10,7 +10,7 @@ import typer
 
 from .. import make as making
 from .. import sync as syncing
-from ..apply import RepositoryError, tracked_files
+from ..apply import AttributesError, RepositoryError, tracked_files
 from ..engine.blueprint import IncompatibleCatalog
 from ..engine.files import file_kind, shown
 from ..engine.problems import CatalogError
@@ -56,6 +56,8 @@ def make(context: typer.Context) -> None:
         _fail(str(error), 1)
     except MissingToolError as missing:
         _fail(f"fastro make reads the repo's tracked files with {missing.tool}, which isn't on PATH.", 3)
+    except AttributesError as error:
+        _fail(str(error), 3)
     except (OSError, NotInstalled) as error:
         _fail(_unreadable(error), 3)
     base = Path(request.output) if request.output is not None else Path()

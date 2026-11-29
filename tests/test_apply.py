@@ -20,6 +20,7 @@ from fastro.apply import (
     changes,
     check,
     export_subst,
+    export_subst_in,
     gitlinks,
     head_commit,
     tracked_files,
@@ -239,9 +240,18 @@ def test_export_subst_names_each_file_it_s_set_on_itself_among_those_given(tmp_p
     assert export_subst(repo, tracked_files(repo)) == (RepoPath("v.txt"),)
 
 
-def test_a_directory_that_isnt_a_git_repo_is_refused(tmp_path: Path) -> None:
-    with pytest.raises(RepositoryError, match="isn't a git repository"):
-        tracked_files(tmp_path)
+@pytest.mark.parametrize("listing", [tracked_files, gitlinks])
+def test_a_directory_that_isnt_a_git_repo_is_refused_quoting_git(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, listing: Callable[[Path], object]
+) -> None:
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.parent))
+    said = subprocess.run(["git", "-C", str(tmp_path), "ls-files"], capture_output=True, text=True).stderr.strip()
+    assert said.startswith("fatal: not a git repository")
+
+    with pytest.raises(RepositoryError) as refused:
+        listing(tmp_path)
+
+    assert str(refused.value) == f"{tmp_path} isn't a git repository: {said}"
 
 
 def test_without_git_on_path_listing_tracked_files_raises_missing_tool(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -747,3 +757,41 @@ def test_a_copy_onto_its_own_file_spelled_another_way_is_refused_where_the_file_
         apply([Change("copy", "a.py")], repo, alias)
 
     assert (repo / "a.py").read_text() == "x = 1\n"
+
+
+def test_a_name_holding_a_carriage_return_keeps_it_in_each_git_listing(tmp_path: Path) -> None:
+    repo = _repo(tmp_path / "repo", {".gitattributes": "*.txt export-subst\n", "n\rb.txt": "x\n", "plain.txt": "y\n"})
+
+    assert tracked_files(repo) == (RepoPath(".gitattributes"), RepoPath("n\rb.txt"), RepoPath("plain.txt"))
+    assert export_subst(repo, tracked_files(repo)) == (RepoPath("n\rb.txt"), RepoPath("plain.txt"))
+    assert export_subst_in(repo, [RepoPath("n\rb.txt"), RepoPath("other")]) == (RepoPath("n\rb.txt"),)
+
+
+def test_a_gitlink_whose_name_holds_a_carriage_return_is_listed_as_it_is(tmp_path: Path) -> None:
+    repo = _repo(tmp_path / "repo", {"app.py": ""})
+    _git(repo, "-c", "user.email=a@b", "-c", "user.name=a", "commit", "-qm", "x")
+    head = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], check=True, capture_output=True, text=True)
+    _git(repo, "update-index", "--add", "--cacheinfo", f"160000,{head.stdout.strip()},sub\rmodule")
+
+    assert gitlinks(repo) == frozenset({"sub\rmodule"})
+
+
+@pytest.mark.parametrize("listing", [tracked_files, gitlinks])
+@pytest.mark.parametrize(
+    ("said", "quoted"), [(b"fatal: caf\xe9\n", "fatal: caf\ufffd"), (b"", "git exited 128")], ids=["not-utf-8", "silent"]
+)
+def test_what_git_says_when_it_can_t_list_a_repo_is_read_with_replacement_characters_or_named_by_its_exit(
+    tmp_path: Path,
+    failing_git: Callable[..., str],
+    monkeypatch: pytest.MonkeyPatch,
+    listing: Callable[[Path], object],
+    said: bytes,
+    quoted: str,
+) -> None:
+    repo = _repo(tmp_path / "repo", {"app.py": ""})
+    monkeypatch.setenv("PATH", failing_git("ls-files", said))
+
+    with pytest.raises(RepositoryError) as refused:
+        listing(repo)
+
+    assert str(refused.value) == f"{repo} isn't a git repository: {quoted}"

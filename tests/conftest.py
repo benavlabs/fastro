@@ -5,6 +5,8 @@ import importlib
 import os
 import pkgutil
 import re
+import shlex
+import shutil
 import subprocess
 import tempfile
 from collections.abc import Callable, Iterator
@@ -173,3 +175,28 @@ def takes_non_utf8_names() -> bool:
         except OSError:
             return False
     return True
+
+
+@pytest.fixture
+def failing_git(tmp_path_factory: pytest.TempPathFactory) -> Callable[..., str]:
+    """A ``PATH`` whose ``git`` runs the real one for everything but the subcommand given, which fails as git does,
+    saying ``fatal: <subcommand> broke`` on stderr, or the bytes ``said`` when they're given."""
+    real = shutil.which("git")
+    assert real is not None
+
+    def path(subcommand: str, said: bytes | None = None) -> str:
+        tools = tmp_path_factory.mktemp("tools")
+        wrapper = tools / "git"
+        message = tools / "said"
+        message.write_bytes(f"fatal: {subcommand} broke\n".encode() if said is None else said)
+        wrapper.write_text(
+            "#!/bin/sh\n"
+            'for argument in "$@"; do\n'
+            f'  if [ "$argument" = {subcommand} ]; then cat {shlex.quote(str(message))} >&2; exit 128; fi\n'
+            "done\n"
+            f'exec {shlex.quote(real)} "$@"\n'
+        )
+        wrapper.chmod(0o755)
+        return f"{tools}{os.pathsep}{os.environ['PATH']}"
+
+    return path

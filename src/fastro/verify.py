@@ -191,6 +191,8 @@ def verify(root: Path, catalog: Blueprint, names: Sequence[str], checks: Checks,
         UnknownSet: a name isn't a verify set. Nothing has been built.
         RepositoryError: ``root`` isn't a git repository. Nothing has been built.
         MissingToolError: ``git`` isn't on ``PATH``, and nothing has been built; or a check needs ``uv`` and it isn't.
+        AttributesError: git fails to check the attributes of the repo's files, before anything is built or while a set
+            is built, which ends the run there.
         Unbuildable: a tracked ``.env`` would reach a project (2.1), ``{python_root}/pyproject.toml`` gives a build no
             name, or a tracked ``{python_root}/.env.example`` isn't UTF-8 or has a problem 6.1 refuses, and nothing has
             been built; or a

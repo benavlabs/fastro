@@ -240,6 +240,7 @@ def open_path(source: Source, include_untracked: bool = False) -> Tree:
             ``blueprint.toml`` or 1.10 rules it out; git says it isn't in a work tree though a ``.git`` sits there or
             above, its work tree has no commit yet, or it doesn't contribute its ``blueprint.toml``.
         MissingToolError: it's in a git work tree, and ``git`` isn't on ``PATH``.
+        AttributesError: git fails to check the attributes of its files.
         OSError: the system won't let fastro look (spec 8: exit 3).
     """
     path = Path(source.location)
@@ -319,6 +320,7 @@ def open_gh(
             tree (1.10), the tree has no ``blueprint.toml`` fastro may read where the source says, or ``offline``
             finds nothing in the cache.
         MissingToolError: ``git`` isn't on ``PATH`` when a release's ``.gitattributes`` needs checking.
+        AttributesError: git fails to check a release's attributes.
         OSError: the system won't let fastro write the cache or look in it (spec 8: exit 3).
     """
     most = limits(environ)
@@ -609,6 +611,7 @@ def resolve_gh(
         FetchError: GitHub can't be reached, answers with an error or something that isn't what was asked for, or
             has no release this fastro can read.
         MissingToolError: ``git`` isn't on ``PATH`` when a release's ``.gitattributes`` needs checking.
+        AttributesError: git fails to check a release's attributes.
     """
     if source.ref is not None:
         return Resolved(source.ref, _commit(source, source.ref, fetch, environ))

@@ -4,7 +4,7 @@
 import os
 import shutil
 import subprocess
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import replace
 from pathlib import Path
 
@@ -196,6 +196,34 @@ def test_the_default_preset_is_standard_when_the_catalog_has_one(mini: Path) -> 
             ("acme", "--template", "full", "-o", "cache.=x"),
             "error: -o takes feature.option=value, and 'cache.=x' isn't that.\n",
         ),
+        (
+            ("acme", "--template", "full", "-o", "cache.backend=redis", "-o", "cache.backend=memory"),
+            "error: -o cache.backend is given twice.\n",
+        ),
+        (
+            ("acme", "--template", "full", "-o", "cache.backend=redis", "--option", "cache.backend=redis"),
+            "error: -o cache.backend is given twice.\n",
+        ),
+        (
+            (
+                "acme",
+                "--template",
+                "minimal",
+                "--with",
+                "billing",
+                "--with",
+                "cache",
+                "--without",
+                "tasks",
+                "--without",
+                "cache",
+            ),
+            "error: --with cache and --without cache ask for opposite things. Pass one of them.\n",
+        ),
+        (
+            ("acme", "--template", "minimal", "--with", "caf\udce9", "--without", "caf\udce9"),
+            "error: --with caf\\xe9 and --without caf\\xe9 ask for opposite things. Pass one of them.\n",
+        ),
     ],
     ids=[
         "no-name",
@@ -212,6 +240,10 @@ def test_the_default_preset_is_standard_when_the_catalog_has_one(mini: Path) -> 
         "bad-option-form",
         "no-feature",
         "no-option",
+        "option-twice",
+        "option-twice-same-value-long-flag",
+        "with-and-without",
+        "with-and-without-not-utf-8",
     ],
 )
 def test_a_usage_error_exits_2_and_writes_nothing(mini: Path, arguments: tuple[str, ...], message: str) -> None:
@@ -681,3 +713,112 @@ def test_a_source_path_through_a_symlink_and_up_again_is_recorded_from_where_it_
     assert result.exit_code == 0, result.output
     locked = lock.load(".fastro/lock.toml", Path("acme/.fastro/lock.toml").read_text()).blueprint
     assert locked.source == "../../blueprints/mini"
+
+
+@pytest.mark.parametrize(
+    ("arguments", "message"),
+    [
+        (
+            ("--from", "gh:acme/mini@v0.1.0", "--include-untracked"),
+            "--include-untracked adds a PATH source's untracked files, and gh:acme/mini@v0.1.0 isn't a PATH source. "
+            "Leave --include-untracked out.",
+        ),
+        (
+            ("--from", "git+https://example.com/acme/mini@v0.1.0", "--include-untracked"),
+            "--include-untracked adds a PATH source's untracked files, and git+https://example.com/acme/mini@v0.1.0 "
+            "isn't a PATH source. Leave --include-untracked out.",
+        ),
+        (
+            ("--include-untracked",),
+            "--include-untracked adds a PATH source's untracked files, and fastapi-boilerplate isn't a PATH source. "
+            "Leave --include-untracked out.",
+        ),
+        (
+            ("--from", "git+https://example.com/caf\udce9", "--include-untracked"),
+            "--include-untracked adds a PATH source's untracked files, and git+https://example.com/caf\\xe9 isn't a "
+            "PATH source. Leave --include-untracked out.",
+        ),
+        (
+            ("--from", "../blueprints/mini", "--offline"),
+            "--offline reads a fetched source from the cache alone, and ../blueprints/mini is a PATH source, which fastro "
+            "never fetches. Leave --offline out.",
+        ),
+        (
+            ("--from", "../blueprints/caf\udce9", "--offline"),
+            "--offline reads a fetched source from the cache alone, and ../blueprints/caf\\xe9 is a PATH source, which "
+            "fastro never fetches. Leave --offline out.",
+        ),
+    ],
+    ids=["gh", "git", "default", "git-not-utf-8", "path", "path-not-utf-8"],
+)
+def test_a_source_flag_that_does_nothing_for_the_source_is_a_usage_error_before_anything_is_fetched(
+    tmp_path: Path, mini: Path, arguments: tuple[str, ...], message: str
+) -> None:
+    result = _new(
+        "acme", *arguments, "--template", "minimal", environ={"FASTRO_CACHE_DIR": str(tmp_path / "cache"), "PATH": ""}
+    )
+
+    assert (result.exit_code, result.stderr) == (2, f"error: {message}\n")
+    assert os.listdir(".") == []
+    assert not (tmp_path / "cache").exists()
+
+
+def test_a_dir_that_isn_t_utf_8_is_a_usage_error_named_with_escapes(tmp_path: Path, mini: Path) -> None:
+    result = _new("acme", "../out/caf\udce9", "--from", "../blueprints/mini", "--template", "minimal")
+
+    assert (result.exit_code, result.stderr) == (
+        2,
+        "error: ../out/caf\\xe9 isn't a UTF-8 path, and fastro new writes a project only at one (1.7). Name a "
+        "directory whose path is UTF-8.\n",
+    )
+    assert sorted(os.listdir(tmp_path)) == ["blueprints", "work"]
+
+
+@pytest.mark.parametrize("directory", [None, "out"])
+def test_a_target_under_a_directory_that_isn_t_utf_8_is_a_usage_error_named_with_escapes(
+    tmp_path: Path, mini: Path, monkeypatch: pytest.MonkeyPatch, takes_non_utf8_names: bool, directory: str | None
+) -> None:
+    here = tmp_path / "caf\udce9"
+    if not takes_non_utf8_names:
+        with pytest.raises(OSError, match="Illegal byte sequence"):
+            here.mkdir()
+        return
+    here.mkdir()
+    monkeypatch.chdir(here)
+
+    result = _new("acme", *([directory] if directory else []), "--from", str(mini), "--template", "minimal")
+
+    assert (result.exit_code, result.stderr) == (
+        2,
+        f"error: {str(tmp_path)}/caf\\xe9/{directory or 'acme'} isn't a UTF-8 path, and fastro new writes a project "
+        "only at one (1.7). Name a directory whose path is UTF-8.\n",
+    )
+    assert os.listdir(here) == []
+
+
+@pytest.mark.parametrize("source", ["path", "gh"])
+def test_a_failing_attribute_check_exits_3_with_fastro_s_message(
+    tmp_path: Path, mini: Path, failing_git: Callable[..., str], source: str
+) -> None:
+    cache = tmp_path / "cache"
+    if source == "gh":
+        commit = _cached(mini, cache)
+        given, where = "gh:acme/mini@v0.1.0", cache / "gh" / "acme" / "mini" / commit / "tree"
+    else:
+        given, where = "../blueprints/mini", mini
+
+    result = _new(
+        "acme",
+        "--from",
+        given,
+        "--template",
+        "minimal",
+        *(["--offline"] if source == "gh" else []),
+        environ={"FASTRO_CACHE_DIR": str(cache), "PATH": failing_git("check-attr")},
+    )
+
+    assert (result.exit_code, result.stderr) == (
+        3,
+        f"error: git can't check the attributes of the files in {where.resolve()}: fatal: check-attr broke\n",
+    )
+    assert not Path("acme").exists()

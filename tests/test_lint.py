@@ -2127,3 +2127,60 @@ def test_a_current_directory_at_a_name_that_isn_t_utf_8_is_named_with_escapes(
     else:
         assert code == 3
         assert err.startswith(f"error: can't read {escaped}/blueprint.toml: Permission denied.")
+
+
+@pytest.mark.parametrize("subcommand", ["check-attr", "init"])
+def test_a_failing_attribute_check_exits_3_with_fastro_s_message(
+    repo: Path, failing_git: Callable[..., str], monkeypatch: pytest.MonkeyPatch, subcommand: str
+) -> None:
+    monkeypatch.setenv("PATH", failing_git(subcommand))
+
+    assert _lint() == (
+        3,
+        "",
+        f"error: git can't check the attributes of the files in {repo.resolve()}: fatal: {subcommand} broke\n",
+    )
+
+
+@pytest.mark.parametrize("subcommand", ["check-attr", "init"])
+def test_a_failing_attribute_check_names_a_repo_that_isn_t_utf_8_with_escapes(
+    tmp_path: Path,
+    failing_git: Callable[..., str],
+    monkeypatch: pytest.MonkeyPatch,
+    takes_non_utf8_names: bool,
+    subcommand: str,
+) -> None:
+    odd = tmp_path / "caf\udce9"
+    if not takes_non_utf8_names:
+        with pytest.raises(OSError, match="Illegal byte sequence"):
+            odd.mkdir()
+        return
+    shutil.copytree(MINI, odd)
+    _git(odd, "init", "-q")
+    _git(odd, "add", "-A")
+    monkeypatch.chdir(odd)
+    monkeypatch.setenv("PATH", failing_git(subcommand))
+
+    assert _lint() == (
+        3,
+        "",
+        f"error: git can't check the attributes of the files in {tmp_path.resolve()}/caf\\xe9: fatal: {subcommand} broke\n",
+    )
+
+
+@pytest.mark.parametrize(
+    ("subcommand", "said", "shown"),
+    [
+        ("init", b"fatal: caf\xe9\n", "fatal: caf\ufffd"),
+        ("check-attr", b"fatal: caf\xe9\n", "fatal: caf\ufffd"),
+        ("init", b"", "git exited 128"),
+        ("check-attr", b"", "git exited 128"),
+    ],
+    ids=["init-not-utf-8", "check-attr-not-utf-8", "init-silent", "check-attr-silent"],
+)
+def test_what_a_failing_attribute_check_says_is_read_with_replacement_characters_or_named_by_its_exit(
+    repo: Path, failing_git: Callable[..., str], monkeypatch: pytest.MonkeyPatch, subcommand: str, said: bytes, shown: str
+) -> None:
+    monkeypatch.setenv("PATH", failing_git(subcommand, said))
+
+    assert _lint() == (3, "", f"error: git can't check the attributes of the files in {repo.resolve()}: {shown}\n")

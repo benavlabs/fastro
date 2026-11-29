@@ -764,3 +764,17 @@ def test_an_output_directory_at_a_name_that_isn_t_utf_8_is_named_with_escapes(
     else:
         assert result.exit_code == 1
         assert said[kind] in result.stderr
+
+
+def test_a_failing_attribute_check_exits_3_with_fastro_s_message(
+    repo: Path, failing_git: Callable[..., str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PATH", failing_git("check-attr"))
+
+    result = _make("deploy", "local")
+
+    assert (result.exit_code, result.stdout, result.stderr) == (
+        3,
+        "",
+        f"error: git can't check the attributes of the files in {repo.resolve()}: fatal: check-attr broke\n",
+    )

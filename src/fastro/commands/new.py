@@ -13,10 +13,10 @@ from typing import NoReturn
 import typer
 
 from .. import sync as syncing
-from ..apply import RepositoryError, export_subst, export_subst_in, gitlinks
+from ..apply import AttributesError, RepositoryError, export_subst, export_subst_in, gitlinks
 from ..engine import catalog_check, project
 from ..engine.blueprint import Blueprint, IncompatibleCatalog
-from ..engine.files import shown
+from ..engine.files import shown, utf8
 from ..engine.lock import Provenance
 from ..engine.problems import CatalogError
 from ..engine.resolve import OptionError, Selection, UnknownFeature, select
@@ -83,11 +83,20 @@ def new(
             "pass a source with --from.",
             2,
         )
+    if both := next((feature for feature in with_ if feature in without), None):
+        _fail(f"--with {shown(both)} and --without {shown(both)} ask for opposite things. Pass one of them.", 2)
     chosen = _chosen(option)
+    target = Path(directory if directory is not None else name)
+    if not utf8(str(target.absolute())):
+        where = directory if directory is not None and not utf8(directory) else str(target.absolute())
+        _fail(
+            f"{shown(where)} isn't a UTF-8 path, and fastro new writes a project only at one (1.7). Name a directory "
+            "whose path is UTF-8.",
+            2,
+        )
     source, tree = _opened(default_source(os.environ, blueprint, from_), include_untracked, offline)
     catalog = _catalog(tree)
     asked, selection = _selection(catalog, template or preset, with_, without, chosen)
-    target = Path(directory if directory is not None else name)
     origin = Provenance(catalog.info.name, catalog.info.version, _recorded(source, tree, target), tree.commit)
     made = (catalog, selection, asked, chosen, name, target, origin, force)
     try:
@@ -102,7 +111,7 @@ def new(
             created = create(tree, *made, marked=partial(export_subst_in, top, prefix=prefix))
     except Refused as error:
         _fail(str(error), 1)
-    except (MissingToolError, RepositoryError) as error:
+    except (MissingToolError, RepositoryError, AttributesError) as error:
         _fail(str(error), 3)
     except OSError as error:
         _fail(_unreadable(error), 3)
@@ -118,7 +127,7 @@ def _chosen(given: Sequence[str]) -> dict[tuple[str, str], str]:
     """Each ``-o feature.option=value``, by feature and option.
 
     Raises:
-        typer.Exit: one isn't written so (spec 8: exit 2).
+        typer.Exit: one isn't written so, or sets an option another already set (spec 8: exit 2).
     """
     chosen: dict[tuple[str, str], str] = {}
     for text in given:
@@ -126,6 +135,8 @@ def _chosen(given: Sequence[str]) -> dict[tuple[str, str], str]:
         feature, dot, name = key.partition(".")
         if not (equals and dot and feature and name):
             _fail(f"-o takes feature.option=value, and {shown(text, quoted=True)} isn't that.", 2)
+        if (feature, name) in chosen:
+            _fail(f"-o {shown(key)} is given twice.", 2)
         chosen[(feature, name)] = value
     return chosen
 
@@ -135,12 +146,25 @@ def _opened(text: str, include_untracked: bool, offline: bool) -> tuple[Source, 
     into it unless ``offline`` (spec 1.7).
 
     Raises:
-        typer.Exit: the source doesn't read or a ``PATH`` one isn't a blueprint repo (exit 2), or it can't be fetched,
-            a tool it needs is missing, fastro's own version can't be found, or the system won't let fastro read it
-            (exit 3).
+        typer.Exit: the source doesn't read, ``include_untracked`` is given for one that isn't a ``PATH`` or
+            ``offline`` for one that is, or a ``PATH`` one isn't a blueprint repo (exit 2), or it can't be fetched, a
+            tool it needs is missing, git fails to check its attributes, fastro's own version can't be found, or the
+            system won't let fastro read it (exit 3).
     """
     try:
         source = parse(text)
+        if include_untracked and source.kind != "path":
+            _fail(
+                f"--include-untracked adds a PATH source's untracked files, and {shown(text)} isn't a PATH source. "
+                "Leave --include-untracked out.",
+                2,
+            )
+        if offline and source.kind == "path":
+            _fail(
+                f"--offline reads a fetched source from the cache alone, and {shown(text)} is a PATH source, which "
+                "fastro never fetches. Leave --offline out.",
+                2,
+            )
         if source.kind == "path":
             return source, open_path(source, include_untracked)
         cache = cache_dir(os.environ, sys.platform, Path.home())
@@ -148,7 +172,7 @@ def _opened(text: str, include_untracked: bool, offline: bool) -> tuple[Source, 
         return source, opener(source, installed_version(), cache, offline=offline)
     except SourceError as error:
         _fail(str(error), 2)
-    except (FetchError, MissingToolError, NotInstalled) as error:
+    except (FetchError, MissingToolError, NotInstalled, AttributesError) as error:
         _fail(str(error), 3)
     except OSError as error:
         _fail(_unreadable(error), 3)

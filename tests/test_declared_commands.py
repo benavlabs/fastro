@@ -262,6 +262,8 @@ def test_without_uv_a_declared_command_says_what_is_missing(
         (("db", "baseline"), True),
         (("env", "validate"), True),
         ((), True),
+        (("env", "secret"), True),
+        (("new", "acme"), False),
         (("sync",), False),
         (("blueprint", "lint"), False),
         (("make", "deploy"), False),

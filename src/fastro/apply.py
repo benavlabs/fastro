@@ -38,6 +38,10 @@ class RepositoryError(Exception):
     """A directory whose tracked files were asked for isn't a git repository."""
 
 
+class AttributesError(Exception):
+    """git failed to check the attributes of a tree's files. The message says where and what git said."""
+
+
 class GitError(Exception):
     """A git command fastro ran failed. The message is what git said."""
 
@@ -79,20 +83,15 @@ def tracked_files(repo: Path, untracked: bool = False, exported: bool = True) ->
     Raises:
         MissingToolError: ``git`` isn't on ``PATH``.
         RepositoryError: ``repo`` isn't a git repository, or isn't in its work tree.
+        AttributesError: git fails to check their attributes.
     """
     git = require("git")
     others = ["--others", "--exclude-standard"] if untracked else []
-    listed = subprocess.run(
-        [git, "-C", str(repo), "ls-files", "-z", "--cached", *others],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors=NAMES,
-    )
+    listed = subprocess.run([git, "-C", str(repo), "ls-files", "-z", "--cached", *others], capture_output=True)
     if listed.returncode != 0:
-        raise RepositoryError(f"{shown(str(repo))} isn't a git repository: {listed.stderr.strip()}")
+        raise RepositoryError(f"{shown(str(repo))} isn't a git repository: {_stderr(listed)}")
     top, prefix = _place(repo)
-    listed_names = {name.rstrip("/") for name in listed.stdout.split("\0") if name}
+    listed_names = {name.rstrip("/") for name in listed.stdout.decode("utf-8", NAMES).split("\0") if name}
     names = sorted(name for name in listed_names if _in_working_tree(repo / name))
     if not exported:
         return tuple(RepoPath(name) for name in names)
@@ -110,13 +109,11 @@ def gitlinks(repo: Path) -> frozenset[str]:
         RepositoryError: ``repo`` isn't a git repository, or isn't in its work tree.
     """
     git = require("git")
-    listed = subprocess.run(
-        [git, "-C", str(repo), "ls-files", "-z", "--stage"], capture_output=True, text=True, encoding="utf-8", errors=NAMES
-    )
+    listed = subprocess.run([git, "-C", str(repo), "ls-files", "-z", "--stage"], capture_output=True)
     if listed.returncode != 0:
-        raise RepositoryError(f"{shown(str(repo))} isn't a git repository: {listed.stderr.strip()}")
+        raise RepositoryError(f"{shown(str(repo))} isn't a git repository: {_stderr(listed)}")
     modes: dict[str, set[str]] = {}
-    for entry in filter(None, listed.stdout.split("\0")):
+    for entry in filter(None, listed.stdout.decode("utf-8", NAMES).split("\0")):
         stage, name = entry.split("\t", 1)
         modes.setdefault(name, set()).add(stage.split(" ", 1)[0])
     return frozenset(name for name, found in modes.items() if found == {GITLINK})
@@ -128,6 +125,7 @@ def export_ignored(top: Path, name: str) -> bool:
 
     Raises:
         MissingToolError: ``git`` isn't on ``PATH``.
+        AttributesError: git fails to check its attributes.
     """
     return bool(_set(top, [name, *_above(name)], EXPORT_IGNORE))
 
@@ -179,6 +177,7 @@ def export_subst(repo: Path, files: Iterable[RepoPath]) -> tuple[RepoPath, ...]:
     Raises:
         MissingToolError: ``git`` isn't on ``PATH``.
         RepositoryError: git says ``repo`` isn't in a work tree.
+        AttributesError: git fails to check their attributes.
     """
     given = [path.text for path in files]
     top, prefix = _place(repo)
@@ -193,6 +192,7 @@ def export_subst_in(top: Path, files: Iterable[RepoPath], prefix: str = "") -> t
 
     Raises:
         MissingToolError: ``git`` isn't on ``PATH``.
+        AttributesError: git fails to check their attributes.
     """
     given = [path.text for path in files]
     marked = _set(top, [prefix + name for name in given], EXPORT_SUBST)
@@ -202,13 +202,19 @@ def export_subst_in(top: Path, files: Iterable[RepoPath], prefix: str = "") -> t
 def _set(repo: Path, names: Sequence[str], attribute: str) -> set[str]:
     """Which of ``names`` ``attribute`` is set on, by the working tree's ``.gitattributes`` files alone, matched case
     by case as on Linux: never ``core.attributesFile``, the system's attributes, ``$GIT_DIR/info/attributes``, a git
-    template's, or a repo the environment's git variables name (spec 1.7)."""
+    template's, or a repo the environment's git variables name (spec 1.7).
+
+    Raises:
+        AttributesError: git fails to check them.
+    """
     if not names:
         return set()
     git = require("git")
     env = _environment()
     with tempfile.TemporaryDirectory(prefix="fastro-attributes-") as empty:
-        subprocess.run([git, "init", "-q", "--bare", "--template=", empty], capture_output=True, check=True, env=env)
+        made = subprocess.run([git, "init", "-q", "--bare", "--template=", empty], capture_output=True, env=env)
+        if made.returncode != 0:
+            raise _unchecked(repo, made)
         checked = subprocess.run(
             [
                 git,
@@ -223,16 +229,22 @@ def _set(repo: Path, names: Sequence[str], attribute: str) -> set[str]:
                 "--stdin",
                 attribute,
             ],
-            input="\0".join(names) + "\0",
+            input=("\0".join(names) + "\0").encode("utf-8", NAMES),
             capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors=NAMES,
-            check=True,
             env=env,
         )
-    fields = checked.stdout.split("\0")
+    if checked.returncode != 0:
+        raise _unchecked(repo, checked)
+    fields = checked.stdout.decode("utf-8", NAMES).split("\0")
     return {fields[index] for index in range(0, len(fields) - 2, 3) if fields[index + 2] == "set"}
+
+
+def _unchecked(repo: Path, done: subprocess.CompletedProcess[bytes]) -> AttributesError:
+    return AttributesError(f"git can't check the attributes of the files in {shown(str(repo))}: {_stderr(done)}")
+
+
+def _stderr(done: subprocess.CompletedProcess[bytes]) -> str:
+    return done.stderr.decode("utf-8", "replace").strip() or f"git exited {done.returncode}"
 
 
 def _environment(remote: bool = False, token: str | None = None, cwd: Path | None = None, stall: int = STALL) -> dict[str, str]:
