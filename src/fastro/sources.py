@@ -23,7 +23,7 @@ from urllib.parse import quote, urlsplit
 from packaging.version import InvalidVersion, Version
 
 from fastro import apply, tarball
-from fastro.apply import ATTRIBUTES, RepositoryError, export_ignored, head_commit, tracked_files
+from fastro.apply import ATTRIBUTES, RepositoryError, export_ignored, head_commit, tracked_files, untracked_repos
 from fastro.engine import spec
 from fastro.engine.blueprint import readable
 from fastro.engine.files import file_kind, present, shown, unreadable_config, utf8
@@ -165,7 +165,8 @@ class Tree:
     """A source opened: its root, the files it contributes (relative to the root, sorted), its commit (a work tree's
     ``HEAD`` or the fetched one, ``None`` for a ``PATH`` that isn't a work tree), and for a fetched source the ref it
     resolved to, the top of the tree it was archived as, and the directory that holds every ``.gitattributes`` file
-    of its commit at its path (spec 1.7)."""
+    of its commit at its path (spec 1.7); for a ``PATH`` with ``--include-untracked``, the untracked git repos it
+    leaves out."""
 
     root: Path
     files: tuple[RepoPath, ...]
@@ -173,6 +174,7 @@ class Tree:
     ref: str | None = None
     top: Path | None = None
     attributes: Path | None = None
+    untracked_repos: tuple[str, ...] = ()
 
 
 def default_source(environ: Mapping[str, str], blueprint: str | None, given: str | None) -> str:
@@ -242,7 +244,8 @@ def cache_dir(environ: Mapping[str, str], platform: str, home: Path) -> Path:
 def open_path(source: Source, include_untracked: bool = False) -> Tree:
     """The ``PATH`` ``source`` opened: its root is the directory that holds ``blueprint.toml`` (spec 1.7). In a git
     work tree it contributes its tracked files as the working tree holds them, with untracked ones git doesn't ignore
-    when ``include_untracked`` asks, and records ``HEAD``'s commit; anywhere else it contributes every file.
+    when ``include_untracked`` asks, leaving out and naming an untracked git repo of its own, and records ``HEAD``'s
+    commit; anywhere else it contributes every file.
 
     Raises:
         SourceError: the path doesn't exist or isn't a directory, ``#SUBDIR`` leads outside it, the directory's
@@ -283,6 +286,7 @@ def open_path(source: Source, include_untracked: bool = False) -> Tree:
                 f"{shown(str(root))} is in a git work tree that has no commit yet. Commit it, then run this again."
             )
         files = tracked_files(root, untracked=include_untracked)
+        repos = untracked_repos(root) if include_untracked else ()
     except RepositoryError as error:
         raise SourceError(str(error)) from None
     if RepoPath(CATALOG) not in files:
@@ -291,7 +295,7 @@ def open_path(source: Source, include_untracked: bool = False) -> Tree:
             f"{shown(str(catalog))} isn't a file the source contributes: git doesn't track it, git ignores it, or "
             f"export-ignore marks it (1.7). {fix}"
         )
-    return Tree(root, files, commit)
+    return Tree(root, files, commit, untracked_repos=repos)
 
 
 def _in_work_tree(root: Path) -> bool:
@@ -611,9 +615,9 @@ def _newest(source: Source, tool: Version, remote: _Remote, entries: Path, most:
     )
 
 
-def _fetched(source: Source, remote: _Remote, ref: str, shown: str, entries: Path, most: Limits) -> str:
+def _fetched(source: Source, remote: _Remote, ref: str, named: str, entries: Path, most: Limits) -> str:
     """Fetch ``ref`` alone into a temporary repo in ``entries``, keep its commit's archive there with its
-    ``.gitattributes`` files, and give the commit; messages name the ref as ``shown``. The temporary repo is removed
+    ``.gitattributes`` files, and give the commit; messages name the ref as ``named``. The temporary repo is removed
     whatever happens. Git failing to fetch, to read the ``.gitattributes`` files or to archive is a FetchError."""
     entries.mkdir(parents=True, exist_ok=True)
     work = Path(mkdtemp(prefix=".fetch-", dir=entries))
@@ -623,21 +627,35 @@ def _fetched(source: Source, remote: _Remote, ref: str, shown: str, entries: Pat
             commit = apply.fetch(remote.url, ref, remote.token, work / "repo", most.download, remote.stall)
         except apply.TooBig:
             raise FetchError(
-                f"{source.location}@{shown}'s fetch takes more than {_size(most.download)} on disk, the most fastro "
+                f"{source.location}@{named}'s fetch takes more than {_size(most.download)} on disk, the most fastro "
                 f"fetches (1.10). Set {SIZE_VARIABLE} to raise it."
             ) from None
         except apply.Stalled:
             waited = f"nothing arrived for {remote.stall} seconds."
-            raise FetchError(f"git can't fetch {shown} from {remote.url}: {waited}") from None
+            raise FetchError(f"git can't fetch {named} from {remote.url}: {waited}") from None
         except apply.GitError as error:
-            raise FetchError(f"git can't fetch {shown} from {remote.url}: {error}{ssh}") from None
+            raise FetchError(f"git can't fetch {named} from {remote.url}: {error}{ssh}") from None
         if not _kept(entries, commit):
             label = f"{source.location}@{commit}"
             try:
                 listed = apply.attribute_files(work / "repo", commit)
             except apply.GitError as error:
                 raise FetchError(f"git can't read the .gitattributes files of {commit} of {source.location}: {error}") from None
-            kept = partial(_attributes, label, {path: apply.blob_id(data) for path, data in listed.items()}, listed.__getitem__)
+
+            def read(path: str) -> bytes:
+                try:
+                    return apply.blob(work / "repo", listed[path], CONTENTS)
+                except apply.TooBig:
+                    raise FetchError(
+                        f"{source.location}'s {shown(path)} at {commit} is over 1 MB, the most fastro reads of a "
+                        ".gitattributes file (1.10)."
+                    ) from None
+                except apply.GitError as error:
+                    raise FetchError(
+                        f"git can't read the .gitattributes files of {commit} of {source.location}: {error}"
+                    ) from None
+
+            kept = partial(_attributes, label, listed, read)
             try:
                 with apply.archive(work / "repo", commit) as chunks:
                     _keep(chunks, label, commit, entries, most, "archive", attributes=kept)

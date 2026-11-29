@@ -1103,12 +1103,14 @@ def test_a_symlinked_or_misnamed_gitattributes_the_archive_lacks_isn_t_kept(remo
     assert sorted(path.relative_to(tree.attributes).as_posix() for path in tree.attributes.rglob("*")) == [".gitattributes"]
 
 
-@pytest.mark.parametrize("subcommand", ["ls-tree", "cat-file"])
+@pytest.mark.parametrize("subcommand", ["ls-tree", "cat-file", "blob"])
 def test_git_failing_to_read_a_commit_s_gitattributes_fails_the_fetch_and_nothing_is_kept(
     remote: tuple[Path, Path], tmp_path: Path, failing_git: Callable[..., str], monkeypatch: pytest.MonkeyPatch, subcommand: str
 ) -> None:
     work, _ = remote
-    commit = _commit(work, {"blueprint.toml": CATALOG.format(requires=">=0"), ".gitattributes": "* text\n"})
+    commit = _commit(
+        work, {"blueprint.toml": CATALOG.format(requires=">=0"), ".gitattributes": "/.gitattributes export-ignore\n"}
+    )
     _push(work)
     monkeypatch.setenv("PATH", failing_git(subcommand))
 
@@ -1240,3 +1242,40 @@ def test_git_failing_to_list_its_repo_variables_fails_a_fetch(
     assert str(failed.value) == (
         f"git can't list the refs of git+{HTTPS}: git can't list the variables that name a repo: fatal: --local-env-vars broke"
     )
+
+
+@pytest.mark.parametrize("reading", ["works", "broken"])
+def test_a_gitattributes_over_1_mb_that_has_to_be_read_fails_the_fetch_before_it_s_read_and_nothing_is_kept(
+    remote: tuple[Path, Path], tmp_path: Path, failing_git: Callable[..., str], monkeypatch: pytest.MonkeyPatch, reading: str
+) -> None:
+    work, _ = remote
+    big = "/.gitattributes export-ignore\n" + "#" * 10**6 + "\n"
+    commit = _commit(work, {"blueprint.toml": CATALOG.format(requires=">=0"), ".gitattributes": big})
+    _push(work)
+    if reading == "broken":
+        monkeypatch.setenv("PATH", failing_git("blob"))
+
+    with pytest.raises(FetchError) as failed:
+        open_git(parse(_source("main")), TOOL, tmp_path / "cache", environ={})
+
+    assert str(failed.value) == (
+        f"git+{HTTPS}'s .gitattributes at {commit} is over 1 MB, the most fastro reads of a .gitattributes file (1.10)."
+    )
+    assert sorted(os.listdir(_entries(tmp_path / "cache"))) == []
+
+
+def test_a_gitattributes_of_exactly_1_mb_is_read_and_one_over_it_the_archive_holds_unchanged_is_kept_as_well(
+    remote: tuple[Path, Path], tmp_path: Path
+) -> None:
+    work, _ = remote
+    exact = "/.gitattributes export-ignore\n"
+    exact += "#" * (10**6 - len(exact) - 1) + "\n"
+    held = "#" * 10**6 + "\n"
+    _commit(work, {"blueprint.toml": CATALOG.format(requires=">=0"), ".gitattributes": exact, "src/.gitattributes": held})
+    _push(work)
+
+    tree = open_git(parse(_source("main")), TOOL, tmp_path / "cache", environ={})
+
+    assert tree.attributes is not None
+    assert (tree.attributes / ".gitattributes").read_text() == exact
+    assert (tree.attributes / "src" / ".gitattributes").read_text() == held

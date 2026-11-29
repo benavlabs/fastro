@@ -27,6 +27,7 @@ from fastro.apply import (
     gitlinks,
     head_commit,
     tracked_files,
+    untracked_repos,
 )
 from fastro.engine import blueprint, lock
 from fastro.engine.files import file_kind, unreadable, unreadable_config
@@ -199,13 +200,6 @@ def test_export_subst_reads_a_repo_s_root_gitattributes_for_a_directory_inside_i
     repo = _repo(tmp_path / "repo", {".gitattributes": "bp/a export-subst\n", "bp/a": "", "bp/b": ""})
 
     assert export_subst(repo / "bp", (RepoPath("a"), RepoPath("b"))) == (RepoPath("a"),)
-
-
-def test_an_untracked_nested_repo_is_listed_as_the_path_it_sits_at(tmp_path: Path) -> None:
-    repo = _repo(tmp_path / "repo", {"a": ""})
-    _repo(repo / "nested", {"n": ""})
-
-    assert tracked_files(repo, untracked=True) == (RepoPath("a"), RepoPath("nested"))
 
 
 def test_a_path_with_a_merge_conflict_is_listed_once(tmp_path: Path) -> None:
@@ -900,3 +894,29 @@ def test_git_failing_to_list_its_repo_variables_fails_the_attribute_check(
         f"git can't check the attributes of the files in {repo.resolve()}: git can't list the variables that name a repo: "
         "fatal: --local-env-vars broke"
     )
+
+
+@pytest.mark.parametrize("exported", [True, False])
+def test_an_untracked_repo_isn_t_an_untracked_file_and_is_named_as_one(tmp_path: Path, exported: bool) -> None:
+    repo = _repo(tmp_path / "repo", {"app.py": ""})
+    for name in ("sub/nested", "a", "a-b"):
+        (repo / name).mkdir(parents=True)
+        (repo / name / "inside.py").write_text("x\n")
+        _git(repo / name, "init", "-q")
+    (repo / "loose.py").write_text("")
+
+    assert tracked_files(repo, untracked=True, exported=exported) == (RepoPath("app.py"), RepoPath("loose.py"))
+    assert untracked_repos(repo) == ("a", "a-b", "sub/nested")
+    assert untracked_repos(repo / "sub") == ("nested",)
+
+
+def test_untracked_repos_of_a_directory_that_isn_t_a_git_repository_is_refused_quoting_git(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.parent))
+    said = subprocess.run(["git", "-C", str(tmp_path), "ls-files"], capture_output=True, text=True).stderr.strip()
+
+    with pytest.raises(RepositoryError) as refused:
+        untracked_repos(tmp_path)
+
+    assert str(refused.value) == f"{tmp_path} isn't a git repository: {said}"

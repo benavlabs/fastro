@@ -50,7 +50,8 @@ class GitError(Exception):
 
 
 class TooBig(Exception):
-    """A fetch whose objects passed the most fastro lets one take on disk."""
+    """A fetch whose objects passed the most fastro lets one take on disk, or a file fastro reads from git that's over
+    the most it reads."""
 
 
 class Stalled(Exception):
@@ -95,7 +96,7 @@ def tracked_files(repo: Path, untracked: bool = False, exported: bool = True) ->
     if listed.returncode != 0:
         raise RepositoryError(f"{shown(str(repo))} isn't a git repository: {_stderr(listed)}")
     top, prefix = _place(repo)
-    listed_names = {name.rstrip("/") for name in listed.stdout.decode("utf-8", NAMES).split("\0") if name}
+    listed_names = {name for name in listed.stdout.decode("utf-8", NAMES).split("\0") if name and not name.endswith("/")}
     submodules = gitlinks(repo)
     names = sorted(name for name in listed_names if name not in submodules and _in_working_tree(repo / name))
     if not exported:
@@ -103,6 +104,23 @@ def tracked_files(repo: Path, untracked: bool = False, exported: bool = True) ->
     directories = sorted({directory for name in names for directory in _above(prefix + name)})
     ignored = _set(Path(top), [*(prefix + name for name in names), *directories], EXPORT_IGNORE)
     return tuple(RepoPath(name) for name in names if ignored.isdisjoint([prefix + name, *_above(prefix + name)]))
+
+
+def untracked_repos(repo: Path) -> tuple[str, ...]:
+    """The untracked directories in ``repo`` that are git repos of their own, which ``git ls-files`` names with a
+    trailing ``/`` rather than listing what's in them, relative to ``repo`` and sorted, so ``tracked_files`` with
+    ``untracked`` leaves them out, as ``git archive`` would (spec 1.7).
+
+    Raises:
+        MissingToolError: ``git`` isn't on ``PATH``.
+        RepositoryError: ``repo`` isn't a git repository, or isn't in its work tree.
+    """
+    git = require("git")
+    listed = subprocess.run([git, "-C", str(repo), "ls-files", "-z", "--others", "--exclude-standard"], capture_output=True)
+    if listed.returncode != 0:
+        raise RepositoryError(f"{shown(str(repo))} isn't a git repository: {_stderr(listed)}")
+    names = listed.stdout.decode("utf-8", NAMES).split("\0")
+    return tuple(sorted(name.removesuffix("/") for name in names if name.endswith("/")))
 
 
 def gitlinks(repo: Path) -> frozenset[str]:
@@ -449,14 +467,14 @@ def blob_id(data: bytes) -> str:
     return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
 
 
-def attribute_files(repo: Path, commit: str) -> dict[str, bytes]:
-    """Each ``.gitattributes`` file in ``commit``'s tree in the bare repo ``repo``, by its path, as the commit holds
-    it, leaving out one that's a symlink, which git doesn't read, and anything at such a path that isn't a file, a
-    submodule among them (spec 1.7).
+def attribute_files(repo: Path, commit: str) -> dict[str, str]:
+    """The blob id of each ``.gitattributes`` file in ``commit``'s tree in the bare repo ``repo``, by its path, leaving
+    out one that's a symlink, which git doesn't read, and anything at such a path that isn't a file, a submodule among
+    them (spec 1.7).
 
     Raises:
         MissingToolError: ``git`` isn't on ``PATH``.
-        GitError: git can't list the tree or read a file in it.
+        GitError: git can't list the tree.
     """
     env = _environment() | {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
     git = require("git")
@@ -471,13 +489,29 @@ def attribute_files(repo: Path, commit: str) -> dict[str, bytes]:
         mode, kind, sha = info.decode().split(" ")
         path = name.decode("utf-8", NAMES)
         if kind == "blob" and mode != SYMLINK and path.rsplit("/", 1)[-1] == ATTRIBUTES:
-            blob = subprocess.run(
-                [git, f"--git-dir={repo}", "cat-file", "blob", sha], capture_output=True, env=env, cwd=repo.parent
-            )
-            if blob.returncode != 0:
-                raise GitError(_stderr(blob))
-            found[path] = blob.stdout
+            found[path] = sha
     return found
+
+
+def blob(repo: Path, sha: str, most: int) -> bytes:
+    """The blob ``sha`` in the bare repo ``repo``, as long as it's no more than ``most`` bytes, its size asked first.
+
+    Raises:
+        MissingToolError: ``git`` isn't on ``PATH``.
+        GitError: git can't read it.
+        TooBig: it's over ``most`` bytes.
+    """
+    env = _environment() | {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+    git = require("git")
+    size = subprocess.run([git, f"--git-dir={repo}", "cat-file", "-s", sha], capture_output=True, env=env, cwd=repo.parent)
+    if size.returncode != 0:
+        raise GitError(_stderr(size))
+    if int(size.stdout) > most:
+        raise TooBig
+    read = subprocess.run([git, f"--git-dir={repo}", "cat-file", "blob", sha], capture_output=True, env=env, cwd=repo.parent)
+    if read.returncode != 0:
+        raise GitError(_stderr(read))
+    return read.stdout
 
 
 @contextlib.contextmanager

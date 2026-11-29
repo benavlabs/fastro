@@ -957,3 +957,43 @@ def test_a_path_source_under_a_directory_that_isn_t_utf_8_is_a_usage_error(
         "directory whose path is UTF-8.\n",
     )
     assert not (tmp_path / "out").exists()
+
+
+def test_include_untracked_leaves_out_an_untracked_repo_and_says_so_in_one_line(mini: Path) -> None:
+    for name in ("backend/vendor", "notes"):
+        (mini / name).mkdir()
+        (mini / name / "inside.py").write_text("x\n")
+        _git(mini / name, "init", "-q")
+    (mini / "backend" / "src" / "draft.py").write_text("x = 1\n")
+
+    result = _new("acme", "--from", "../blueprints/mini", "--template", "minimal", "--include-untracked")
+
+    assert result.exit_code == 0, result.output
+    assert result.stderr == (
+        "note: --include-untracked leaves out backend/vendor and notes, untracked git repos of their own, as git "
+        "archive would.\n"
+    )
+    assert Path("acme/backend/src/draft.py").exists()
+    assert not Path("acme/backend/vendor").exists()
+    assert not Path("acme/notes").exists()
+
+
+def test_without_include_untracked_an_untracked_repo_goes_unmentioned(mini: Path) -> None:
+    (mini / "notes").mkdir()
+    _git(mini / "notes", "init", "-q")
+
+    result = _new("acme", "--from", "../blueprints/mini", "--template", "minimal")
+
+    assert (result.exit_code, result.stderr) == (0, "")
+
+
+def test_include_untracked_names_one_untracked_repo_in_the_singular(mini: Path) -> None:
+    (mini / "notes").mkdir()
+    _git(mini / "notes", "init", "-q")
+
+    result = _new("acme", "--from", "../blueprints/mini", "--template", "minimal", "--include-untracked")
+
+    assert (result.exit_code, result.stderr) == (
+        0,
+        "note: --include-untracked leaves out notes, an untracked git repo of its own, as git archive would.\n",
+    )

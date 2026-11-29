@@ -95,6 +95,10 @@ def new(
             2,
         )
     source, tree = _opened(default_source(os.environ, blueprint, from_), include_untracked, offline)
+    if tree.untracked_repos:
+        names, _ = listed(tree.untracked_repos)
+        what = "an untracked git repo of its own" if len(tree.untracked_repos) == 1 else "untracked git repos of their own"
+        typer.echo(f"note: --include-untracked leaves out {names}, {what}, as git archive would.", err=True)
     catalog = _catalog(tree)
     asked, selection = _selection(catalog, template or preset, with_, without, chosen)
     origin = Provenance(catalog.info.name, catalog.info.version, _recorded(source, tree, target), tree.commit)
