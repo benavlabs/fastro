@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import os
+import shutil
 import stat
 import struct
 import subprocess
@@ -19,6 +20,7 @@ import pytest
 from packaging.version import Version
 
 from fastro import sources, tarball
+from fastro.apply import blob_id, export_subst_in
 from fastro.engine.spec import RepoPath
 from fastro.sources import FetchError, Limits, NotFound, SourceError, Tree, _keep, open_gh, parse
 
@@ -109,8 +111,38 @@ class Fake:
         return self.answers[url]
 
 
+def _listing(*entries: Mapping[str, str], truncated: bool = False) -> bytes:
+    return json.dumps({"sha": "t" * 40, "tree": list(entries), "truncated": truncated}).encode()
+
+
+def _blob(path: str, mode: str = "100644", data: bytes = b"") -> dict[str, str]:
+    return {"path": path, "mode": mode, "type": "blob", "sha": blob_id(data)}
+
+
+def _listing_of(repo: Path) -> bytes:
+    """``repo``'s HEAD tree as GitHub's recursive listing gives it."""
+    entries = []
+    for line in _git(repo, "ls-tree", "-r", "-t", "HEAD").decode().splitlines():
+        info, path = line.split("\t")
+        mode, kind, sha = info.split()
+        entries.append({"path": path, "mode": mode, "type": kind, "sha": sha})
+    return _listing(*entries)
+
+
+def _trees(commit: str) -> str:
+    return f"{API}/git/trees/{commit}?recursive=1"
+
+
 def _pinned(ref: str, commit: str, tarball: bytes) -> Fake:
-    return Fake({f"{API}/commits/{ref}": commit.encode(), f"{API}/tarball/{commit}": tarball})
+    return Fake({f"{API}/commits/{ref}": commit.encode(), f"{API}/tarball/{commit}": tarball, _trees(commit): _listing()})
+
+
+def _none(tree: Path, into: Path) -> None:
+    into.mkdir()
+
+
+def _attributes(root: Path) -> dict[str, str]:
+    return {path.relative_to(root).as_posix(): path.read_text() for path in sorted(root.rglob("*")) if path.is_file()}
 
 
 def _offline(url: str, headers: Mapping[str, str], limit: int | None = None) -> bytes:
@@ -128,6 +160,7 @@ def test_a_ref_s_tarball_is_fetched_into_the_cache_and_opened_there(tmp_path: Pa
     tarball, commit = _archive(tmp_path)
     cache = tmp_path / "cache"
     fake = _pinned("v0.21.0", commit, tarball)
+    fake.answers[_trees(commit)] = _listing_of(tmp_path / "upstream")
 
     tree = open_gh(parse("gh:acme/bp@v0.21.0"), TOOL, cache, fetch=fake, environ={"GITHUB_TOKEN": "s3cret"})
 
@@ -138,6 +171,7 @@ def test_a_ref_s_tarball_is_fetched_into_the_cache_and_opened_there(tmp_path: Pa
         commit,
         "v0.21.0",
         root,
+        _entries(cache) / commit / "attributes",
     )
     assert sorted(os.listdir(root)) == [".gitattributes", "app.py", "blueprint.toml", "run.sh", "src"]
     assert (root / "src" / "app.py").read_text() == "print('hi')\n"
@@ -146,8 +180,13 @@ def test_a_ref_s_tarball_is_fetched_into_the_cache_and_opened_there(tmp_path: Pa
     assert not os.stat(root / "blueprint.toml").st_mode & stat.S_IXUSR
     assert json.loads((_entries(cache) / "refs.json").read_text()) == {"v0.21.0": {"commit": commit, "release": False}}
     assert sorted(os.listdir(_entries(cache))) == [commit, "refs.json"]
-    url, headers = fake.asked[-1]
-    assert (url, headers["Authorization"]) == (f"{API}/tarball/{commit}", "Bearer s3cret")
+    assert [(url, headers["Authorization"]) for url, headers in fake.asked[1:]] == [
+        (f"{API}/tarball/{commit}", "Bearer s3cret"),
+        (_trees(commit), "Bearer s3cret"),
+    ]
+    assert fake.asked[2][1]["Accept"] == "application/vnd.github+json"
+    assert tree.attributes == _entries(cache) / commit / "attributes"
+    assert _attributes(tree.attributes) == {".gitattributes": "docs/ export-ignore\n"}
     assert all("s3cret" not in path.read_bytes().decode(errors="replace") for path in cache.rglob("*") if path.is_file())
 
 
@@ -385,9 +424,10 @@ def test_a_member_listed_before_its_directory_fails_the_fetch_and_nothing_is_kep
 def test_a_commit_another_run_kept_first_is_left_as_it_is(tmp_path: Path) -> None:
     commit = "c" * 40
     (tmp_path / commit / "tree").mkdir(parents=True)
+    (tmp_path / commit / "attributes").mkdir()
     (tmp_path / commit / "tree" / "theirs").write_text("")
 
-    _keep(_good(commit), "gh:acme/bp@v1", commit, tmp_path, LIMITS)
+    _keep(_good(commit), "gh:acme/bp@v1", commit, tmp_path, LIMITS, attributes=_none)
 
     assert sorted(os.listdir(tmp_path)) == [commit]
     assert os.listdir(tmp_path / commit / "tree") == ["theirs"]
@@ -398,7 +438,7 @@ def test_a_cache_entry_fastro_can_t_put_in_place_is_an_os_error_and_nothing_else
     (tmp_path / commit).write_text("")
 
     with pytest.raises(OSError):
-        _keep(_good(commit), "gh:acme/bp@v1", commit, tmp_path, LIMITS)
+        _keep(_good(commit), "gh:acme/bp@v1", commit, tmp_path, LIMITS, attributes=_none)
 
     assert os.listdir(tmp_path) == [commit]
 
@@ -553,7 +593,7 @@ def test_the_tarball_is_asked_for_with_the_download_limit_and_nothing_else_is(tm
 
     open_gh(parse("gh:acme/bp@v1"), TOOL, tmp_path, fetch=fake, environ={})
 
-    assert fake.limits == [None, 200 * 10**6]
+    assert fake.limits == [None, 200 * 10**6, 10**6]
 
 
 @pytest.mark.usefixtures("small")
@@ -585,7 +625,7 @@ def test_a_tarball_over_the_download_limit_fails_the_fetch_and_nothing_is_kept(
         with pytest.raises(FetchError, match=message):
             open_gh(parse("gh:acme/bp@v1"), TOOL, tmp_path, fetch=fake, environ=environ)
         assert not _entries(tmp_path).exists() or os.listdir(_entries(tmp_path)) == []
-    assert fake.limits[-1] == 2 * int(limit)
+    assert fake.limits[1] == 2 * int(limit)
 
 
 @pytest.mark.usefixtures("small")
@@ -699,7 +739,7 @@ def test_a_max_source_mb_that_s_empty_or_a_whole_number_of_200_or_more_is_read(
 
     open_gh(parse("gh:acme/bp@v1"), TOOL, tmp_path, fetch=fake, environ={"FASTRO_MAX_SOURCE_MB": value})
 
-    assert fake.limits[-1] == megabytes * 10**6
+    assert fake.limits[1] == megabytes * 10**6
 
 
 @pytest.mark.parametrize(
@@ -743,3 +783,265 @@ def test_with_both_variables_wrong_the_size_limit_is_reported_first(tmp_path: Pa
 
     with pytest.raises(SourceError, match="^FASTRO_MAX_SOURCE_MB is '1'"):
         open_gh(parse("gh:acme/bp@v1"), TOOL, tmp_path, fetch=_offline, environ=environ)
+
+
+def _self_ignored(tmp_path: Path) -> tuple[bytes, str, bytes]:
+    """A repo whose root ``.gitattributes`` export-ignores itself, so the tarball lacks it, marking ``run.sh``
+    export-subst; an export-ignored ``docs/`` holds another; ``src/`` has one the tarball keeps. Its tarball, its
+    commit, and its tree as GitHub lists it."""
+    repo = tmp_path / "upstream"
+    (repo / "src").mkdir(parents=True)
+    (repo / "docs").mkdir()
+    (repo / "blueprint.toml").write_text(CATALOG.format(requires=">=0"))
+    (repo / "run.sh").write_text("#!/bin/sh\n")
+    (repo / "src" / "app.py").write_text("x\n")
+    (repo / "src" / ".gitattributes").write_text("*.py text\n")
+    (repo / "docs" / ".gitattributes").write_text("*.md export-subst\n")
+    (repo / ".gitattributes").write_text("/.gitattributes export-ignore\ndocs/ export-ignore\nrun.sh export-subst\n")
+    _git(repo, "init", "-q")
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.email=a@b", "-c", "user.name=a", "commit", "-qm", "x")
+    commit = _git(repo, "rev-parse", "HEAD").decode().strip()
+    tarball = _git(repo, "archive", "--format=tar.gz", f"--prefix=bp-{commit}/", "HEAD")
+    return tarball, commit, _listing_of(repo)
+
+
+def test_a_gitattributes_the_tarball_lacks_is_read_from_the_commit_and_kept_beside_the_tree(tmp_path: Path) -> None:
+    tarball, commit, listing = _self_ignored(tmp_path)
+    root = (tmp_path / "upstream" / ".gitattributes").read_bytes()
+    fake = _pinned("v1", commit, tarball)
+    fake.answers[_trees(commit)] = listing
+    fake.answers[f"{API}/contents/.gitattributes?ref={commit}"] = root
+
+    tree = open_gh(parse("gh:acme/bp@v1"), TOOL, tmp_path / "cache", fetch=fake, environ={})
+
+    assert RepoPath(".gitattributes") not in tree.files
+    assert tree.attributes is not None
+    assert _attributes(tree.attributes) == {".gitattributes": root.decode(), "src/.gitattributes": "*.py text\n"}
+    assert [url for url, _ in fake.asked] == [
+        f"{API}/commits/v1",
+        f"{API}/tarball/{commit}",
+        _trees(commit),
+        f"{API}/contents/.gitattributes?ref={commit}",
+    ]
+    assert fake.limits[2:] == [10**6, 10**6]
+    assert export_subst_in(tree.attributes, [RepoPath("run.sh"), RepoPath("src/app.py")]) == (RepoPath("run.sh"),)
+    again = open_gh(parse("gh:acme/bp@v1"), TOOL, tmp_path / "cache", offline=True, fetch=_offline, environ={})
+    assert again.attributes == tree.attributes
+
+
+@pytest.mark.parametrize(
+    ("listing", "message"),
+    [
+        (_listing(truncated=True), "GitHub listed only part of the tree, so fastro"),
+        (b"[]", "GitHub answered the tree listing with something that isn't one."),
+        (b"not json", "GitHub answered the tree listing with something that isn't one."),
+        (
+            json.dumps({"tree": [], "truncated": "no"}).encode(),
+            "GitHub answered the tree listing with something that isn't one.",
+        ),
+        (
+            json.dumps({"tree": {}, "truncated": False}).encode(),
+            "GitHub answered the tree listing with something that isn't one.",
+        ),
+        (
+            json.dumps({"tree": ["x"], "truncated": False}).encode(),
+            "GitHub answered the tree listing with something that isn't one.",
+        ),
+        (
+            json.dumps({"tree": [{"path": 1, "type": "blob", "mode": "100644"}], "truncated": False}).encode(),
+            "GitHub answered the tree listing with something that isn't one.",
+        ),
+        (_listing(_blob("../.gitattributes")), "tree names '../.gitattributes', which isn't a path in a tree"),
+        (_listing(_blob("a//.gitattributes")), "tree names 'a//.gitattributes', which isn't a path in a tree"),
+        (_listing(_blob("/.gitattributes")), "tree names '/.gitattributes', which isn't a path in a tree"),
+        (_listing(_blob("./.gitattributes")), "tree names './.gitattributes', which isn't a path in a tree"),
+        (
+            json.dumps({"tree": [{"path": ".gitattributes", "type": "blob", "mode": "100644"}], "truncated": False}).encode(),
+            "GitHub answered the tree listing with something that isn't one.",
+        ),
+        (_listing(_blob("a\0b/.gitattributes")), "tree names 'a\\x00b/.gitattributes', which isn't a path in a tree"),
+    ],
+    ids=[
+        "truncated",
+        "not-an-object",
+        "not-json",
+        "truncated-not-bool",
+        "tree-not-a-list",
+        "entry-not-an-object",
+        "path-not-text",
+        "dot-dot",
+        "empty-part",
+        "absolute",
+        "dot",
+        "no-sha",
+        "nul",
+    ],
+)
+def test_a_tree_listing_that_isn_t_a_whole_one_fails_the_fetch_and_nothing_is_kept(
+    tmp_path: Path, listing: bytes, message: str
+) -> None:
+    tarball, commit = _archive(tmp_path)
+    fake = _pinned("v1", commit, tarball)
+    fake.answers[_trees(commit)] = listing
+
+    with pytest.raises(FetchError) as failed:
+        open_gh(parse("gh:acme/bp@v1"), TOOL, tmp_path / "cache", fetch=fake, environ={})
+
+    assert str(failed.value).startswith(f"gh:acme/bp@{commit}")
+    assert message in str(failed.value)
+    entries = _entries(tmp_path / "cache")
+    assert not entries.exists() or os.listdir(entries) == []
+
+
+def test_a_tree_listing_over_1_mb_fails_the_fetch(tmp_path: Path) -> None:
+    tarball, commit = _archive(tmp_path)
+    fake = _pinned("v1", commit, tarball)
+    fake.answers[_trees(commit)] = b" " * (10**6 + 1)
+
+    with pytest.raises(FetchError) as failed:
+        open_gh(parse("gh:acme/bp@v1"), TOOL, tmp_path / "cache", fetch=fake, environ={})
+
+    assert str(failed.value) == (
+        f"gh:acme/bp@{commit}'s tree listing is over 1 MB, the most fastro reads through GitHub's API (1.10)."
+    )
+
+
+def test_only_a_gitattributes_the_tree_lacks_in_a_directory_it_has_is_asked_for(tmp_path: Path) -> None:
+    commit = "c" * 40
+    top = f"bp-{commit}"
+    tarball = _tarball(
+        commit,
+        (top, "dir", ""),
+        (f"{top}/blueprint.toml", "file", CATALOG.format(requires=">=0")),
+        (f"{top}/.gitattributes", "file", "kept\n"),
+        (f"{top}/src", "dir", ""),
+        (f"{top}/plain", "dir", ""),
+        (f"{top}/lib", "dir", ""),
+        (f"{top}/lib2", "dir", ""),
+        (f"{top}/lib2/.gitattributes", "file", "lib2\n"),
+        (f"{top}/linked", "symlink", "plain"),
+        (f"{top}/odd", "dir", ""),
+        (f"{top}/odd/.gitattributes", "symlink", "../blueprint.toml"),
+        (f"{top}/src/.gitattributes", "symlink", "../blueprint.toml"),
+    )
+    fake = _pinned("v1", commit, tarball)
+    fake.answers[f"{API}/contents/odd/.gitattributes?ref={commit}"] = b"read\n"
+    fake.answers[_trees(commit)] = _listing(
+        _blob(".gitattributes", data=b"kept\n"),
+        _blob("lib2/.gitattributes", data=b"lib2\n"),
+        _blob("odd/.gitattributes", data=CATALOG.format(requires=">=0").encode()),
+        _blob("src/.gitattributes", "120000"),
+        _blob("lib/.gitattributes", "120000"),
+        _blob("gone/.gitattributes"),
+        _blob("linked/.gitattributes"),
+        _blob("plain/notes.gitattributes"),
+        _blob("blueprint.toml/.gitattributes"),
+        _blob("\ud800/.gitattributes"),
+        _blob("src/notes.txt"),
+        {"path": "plain/.gitattributes", "mode": "040000", "type": "tree", "sha": "d" * 40},
+    )
+
+    tree = open_gh(parse("gh:acme/bp@v1"), TOOL, tmp_path / "cache", fetch=fake, environ={})
+
+    assert tree.attributes is not None
+    assert _attributes(tree.attributes) == {
+        ".gitattributes": "kept\n",
+        "lib2/.gitattributes": "lib2\n",
+        "odd/.gitattributes": "read\n",
+    }
+    assert [url for url, _ in fake.asked][-1] == f"{API}/contents/odd/.gitattributes?ref={commit}"
+
+
+def test_a_gitattributes_the_tree_lacks_in_a_subdirectory_is_asked_for_by_its_path(tmp_path: Path) -> None:
+    commit = "c" * 40
+    top = f"bp-{commit}"
+    tarball = _tarball(
+        commit,
+        (top, "dir", ""),
+        (f"{top}/blueprint.toml", "file", CATALOG.format(requires=">=0")),
+        (f"{top}/src", "dir", ""),
+        (f"{top}/src/a", "dir", ""),
+        (f"{top}/src/a/app.py", "file", ""),
+        (f"{top}/src/.gitattributes", "dir", ""),
+    )
+    fake = _pinned("v1", commit, tarball)
+    fake.answers[_trees(commit)] = _listing(_blob("src/a/.gitattributes"), _blob("src/.gitattributes", data=b"x"))
+    fake.answers[f"{API}/contents/src/a/.gitattributes?ref={commit}"] = b"app.py export-subst\n"
+    fake.answers[f"{API}/contents/src/.gitattributes?ref={commit}"] = b"x"
+
+    tree = open_gh(parse("gh:acme/bp@v1"), TOOL, tmp_path / "cache", fetch=fake, environ={})
+
+    assert tree.attributes is not None
+    assert _attributes(tree.attributes) == {"src/a/.gitattributes": "app.py export-subst\n", "src/.gitattributes": "x"}
+
+
+def test_an_entry_an_older_fastro_kept_without_its_attributes_is_fetched_again(tmp_path: Path) -> None:
+    tarball, commit = _archive(tmp_path)
+    (_entries(tmp_path / "cache") / commit / "tree").mkdir(parents=True)
+    (_entries(tmp_path / "cache") / commit / "tree" / "stale").write_text("")
+
+    tree = open_gh(parse("gh:acme/bp@v1"), TOOL, tmp_path / "cache", fetch=_pinned("v1", commit, tarball), environ={})
+
+    assert RepoPath("blueprint.toml") in tree.files
+    assert RepoPath("stale") not in tree.files
+    assert tree.attributes is not None and tree.attributes.is_dir()
+
+
+def test_offline_doesn_t_count_an_entry_kept_without_its_attributes(tmp_path: Path) -> None:
+    tarball, commit = _archive(tmp_path)
+    cache = tmp_path / "cache"
+    open_gh(parse("gh:acme/bp@v1"), TOOL, cache, fetch=_pinned("v1", commit, tarball), environ={})
+    shutil.rmtree(_entries(cache) / commit / "attributes")
+
+    with pytest.raises(FetchError, match="isn't in the cache"):
+        open_gh(parse("gh:acme/bp@v1"), TOOL, cache, offline=True, fetch=_offline, environ={})
+
+
+def test_a_gitattributes_the_tree_lacks_over_1_mb_fails_the_fetch(tmp_path: Path) -> None:
+    commit = "c" * 40
+    top = f"bp-{commit}"
+    tarball = _tarball(
+        commit, (top, "dir", ""), (f"{top}/blueprint.toml", "file", CATALOG.format(requires=">=0")), (f"{top}/src", "dir", "")
+    )
+    fake = _pinned("v1", commit, tarball)
+    fake.answers[_trees(commit)] = _listing(_blob("src/.gitattributes"))
+    fake.answers[f"{API}/contents/src/.gitattributes?ref={commit}"] = b"x" * (10**6 + 1)
+
+    with pytest.raises(FetchError) as failed:
+        open_gh(parse("gh:acme/bp@v1"), TOOL, tmp_path / "cache", fetch=fake, environ={})
+
+    assert str(failed.value) == (
+        f"gh:acme/bp's src/.gitattributes at {commit} is over 1 MB, the most fastro reads through GitHub's API (1.10)."
+    )
+    assert os.listdir(_entries(tmp_path / "cache")) == []
+
+
+def _expanded(tmp_path: Path) -> Path:
+    """A repo whose root ``.gitattributes`` marks itself export-subst with a placeholder that, expanded as
+    ``git archive`` expands it, would mark ``conf.py`` too."""
+    repo = tmp_path / "upstream"
+    repo.mkdir()
+    (repo / "blueprint.toml").write_text(CATALOG.format(requires=">=0"))
+    (repo / "conf.py").write_text("x\n")
+    (repo / ".gitattributes").write_text(".gitattributes export-subst\n$Format:%n$conf.py export-subst\n")
+    _git(repo, "init", "-q")
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.email=a@b", "-c", "user.name=a", "commit", "-qm", "x")
+    return repo
+
+
+def test_a_gitattributes_git_archive_expanded_is_read_from_the_commit_instead(tmp_path: Path) -> None:
+    repo = _expanded(tmp_path)
+    commit = _git(repo, "rev-parse", "HEAD").decode().strip()
+    fake = _pinned("v1", commit, _git(repo, "archive", "--format=tar.gz", f"--prefix=bp-{commit}/", "HEAD"))
+    fake.answers[_trees(commit)] = _listing_of(repo)
+    fake.answers[f"{API}/contents/.gitattributes?ref={commit}"] = (repo / ".gitattributes").read_bytes()
+
+    tree = open_gh(parse("gh:acme/bp@v1"), TOOL, tmp_path / "cache", fetch=fake, environ={})
+
+    assert tree.attributes is not None
+    assert (tree.root / ".gitattributes").read_bytes() != (repo / ".gitattributes").read_bytes()
+    assert (tree.attributes / ".gitattributes").read_bytes() == (repo / ".gitattributes").read_bytes()
+    assert [url for url, _ in fake.asked][-1] == f"{API}/contents/.gitattributes?ref={commit}"
+    assert export_subst_in(tree.attributes, [RepoPath("conf.py")]) == ()

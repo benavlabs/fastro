@@ -100,14 +100,14 @@ def new(
     origin = Provenance(catalog.info.name, catalog.info.version, _recorded(source, tree, target), tree.commit)
     made = (catalog, selection, asked, chosen, name, target, origin, force)
     try:
-        if source.kind == "path" and tree.commit is not None:
-            created = create(tree, *made, marked=partial(export_subst, tree.root))
-        elif source.kind == "path":
-            created = create(tree, *made)
-        else:
+        if tree.attributes is not None:
             top = tree.top or tree.root
             prefix = "" if top == tree.root else f"{tree.root.relative_to(top).as_posix()}/"
-            created = create(tree, *made, marked=partial(export_subst_in, top, prefix=prefix))
+            created = create(tree, *made, marked=partial(export_subst_in, tree.attributes, prefix=prefix))
+        elif tree.commit is not None:
+            created = create(tree, *made, marked=partial(export_subst, tree.root))
+        else:
+            created = create(tree, *made)
     except Refused as error:
         _fail(str(error), 1)
     except (MissingToolError, RepositoryError, AttributesError) as error:

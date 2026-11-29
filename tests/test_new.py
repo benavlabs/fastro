@@ -1,6 +1,7 @@
 """``fastro new NAME [DIR]`` (spec 1.7, 3, 4, 8): a project written from a source and a selection, the summary and
 "Next:" after it, and each refusal with its exit code before anything is written."""
 
+import json
 import os
 import shutil
 import subprocess
@@ -400,7 +401,15 @@ def _cached(repo: Path, cache: Path, source: str = "gh:acme/mini@v0.1.0") -> str
         capture_output=True,
     ).stdout
     api = "https://api.github.com/repos/acme/mini"
+    listed = []
     answers = {f"{api}/commits/v0.1.0": commit.encode(), f"{api}/tarball/{commit}": tarball}
+    for line in _git(repo, "ls-tree", "-r", "-t", "HEAD").splitlines():
+        info, path = line.split("\t")
+        mode, kind, sha = info.split()
+        listed.append({"path": path, "mode": mode, "type": kind, "sha": sha})
+        if kind == "blob":
+            answers[f"{api}/contents/{path}?ref={commit}"] = _git(repo, "show", f"HEAD:{path}").encode()
+    answers[f"{api}/git/trees/{commit}?recursive=1"] = json.dumps({"tree": listed, "truncated": False}).encode()
 
     def fetch(url: str, headers: Mapping[str, str], limit: int | None = None) -> bytes:
         if url not in answers:
@@ -829,7 +838,7 @@ def test_a_failing_attribute_check_exits_3_with_fastro_s_message(
     cache = tmp_path / "cache"
     if source == "gh":
         commit = _cached(mini, cache)
-        given, where = "gh:acme/mini@v0.1.0", cache / "gh" / "acme" / "mini" / commit / "tree"
+        given, where = "gh:acme/mini@v0.1.0", cache / "gh" / "acme" / "mini" / commit / "attributes"
     else:
         given, where = "../blueprints/mini", mini
 
@@ -864,3 +873,24 @@ def test_a_work_tree_source_leaves_out_a_checked_out_submodule_as_git_archive_do
     assert Path("acme/backend").is_dir()
     assert not Path("acme/backend/vendor").exists()
     assert "backend/vendor" not in Path("acme/.fastro/lock.toml").read_text()
+
+
+def test_a_gh_source_refuses_a_file_a_gitattributes_the_tarball_lacks_marks_export_subst(tmp_path: Path, mini: Path) -> None:
+    (mini / ".gitattributes").write_text("/.gitattributes export-ignore\nbackend/src/app.py export-subst\n")
+    _git(mini, "add", ".gitattributes")
+    _git(mini, "-c", "user.email=a@b", "-c", "user.name=a", "commit", "-qm", "attributes")
+    _cached(mini, tmp_path / "cache")
+
+    result = _new(
+        "acme",
+        "--from",
+        "gh:acme/mini@v0.1.0",
+        "--template",
+        "minimal",
+        "--offline",
+        environ={"FASTRO_CACHE_DIR": str(tmp_path / "cache")},
+    )
+
+    assert result.exit_code == 1
+    assert "backend/src/app.py has git's export-subst attribute set" in result.stderr
+    assert not Path("acme").exists()

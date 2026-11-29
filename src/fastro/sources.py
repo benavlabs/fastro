@@ -14,6 +14,7 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import asdict, dataclass
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory, mkdtemp, mkstemp
 from typing import Any, Protocol
@@ -22,10 +23,10 @@ from urllib.parse import quote, urlsplit
 from packaging.version import InvalidVersion, Version
 
 from fastro import apply, tarball
-from fastro.apply import RepositoryError, export_ignored, head_commit, tracked_files
+from fastro.apply import ATTRIBUTES, RepositoryError, export_ignored, head_commit, tracked_files
 from fastro.engine import spec
 from fastro.engine.blueprint import readable
-from fastro.engine.files import file_kind, present, shown, unreadable_config
+from fastro.engine.files import file_kind, present, shown, unreadable_config, utf8
 from fastro.engine.spec import RepoPath, SpecError
 
 NAMED = {"fastapi-boilerplate": "gh:benavlabs/FastAPI-boilerplate"}
@@ -54,6 +55,7 @@ MB = 10**6
 DEFAULT_MB = 200
 MOST_MB_DIGITS = 12
 CONTENTS = 10**6
+KEPT_ATTRIBUTES = "attributes"
 GITHUB_SSH = re.compile(r"git\+ssh://git@github\.com/([^/]+/[^/]+)")
 CHUNK = 1 << 16
 
@@ -162,13 +164,15 @@ class Source:
 class Tree:
     """A source opened: its root, the files it contributes (relative to the root, sorted), its commit (a work tree's
     ``HEAD`` or the fetched one, ``None`` for a ``PATH`` that isn't a work tree), and for a fetched source the ref it
-    resolved to and the top of the tree it was archived as."""
+    resolved to, the top of the tree it was archived as, and the directory that holds every ``.gitattributes`` file
+    of its commit at its path (spec 1.7)."""
 
     root: Path
     files: tuple[RepoPath, ...]
     commit: str | None
     ref: str | None = None
     top: Path | None = None
+    attributes: Path | None = None
 
 
 def default_source(environ: Mapping[str, str], blueprint: str | None, given: str | None) -> str:
@@ -317,8 +321,9 @@ def open_gh(
             checked first, even with ``offline``.
         FetchError: GitHub can't be reached or answers with an error, the tarball isn't a whole gzipped tar of that
             commit, is over a limit, or has a member that doesn't stay a plain file, directory or symlink inside the
-            tree (1.10), the tree has no ``blueprint.toml`` fastro may read where the source says, or ``offline``
-            finds nothing in the cache.
+            tree (1.10), the listing of its tree is over 1 MB, cut short or not a listing, names a path that isn't
+            one in a tree, or a ``.gitattributes`` file it names is over 1 MB (1.7), the tree has no ``blueprint.toml``
+            fastro may read where the source says, or ``offline`` finds nothing in the cache.
         MissingToolError: ``git`` isn't on ``PATH`` when a release's ``.gitattributes`` needs checking.
         AttributesError: git fails to check a release's attributes.
         OSError: the system won't let fastro write the cache or look in it (spec 8: exit 3).
@@ -344,7 +349,12 @@ def open_gh(
                     f"{label}'s tarball is over {_size(most.download)} downloaded, the most fastro fetches (1.10). "
                     f"Set {SIZE_VARIABLE} to raise it."
                 )
-            _keep(body, label, resolved.commit, entries, most)
+            listed = _listed(source, label, resolved.commit, fetch, environ)
+
+            def read(path: str) -> bytes:
+                return _contents(source, path, resolved.commit, fetch, environ)
+
+            _keep(body, label, resolved.commit, entries, most, attributes=partial(_attributes, label, listed, read))
         _remember(entries, resolved, release=source.ref is None)
     return _opened(source, resolved, entries / resolved.commit / "tree")
 
@@ -397,7 +407,7 @@ def _index(entries: Path) -> dict[str, _Entry]:
 
 
 def _kept(entries: Path, commit: str) -> bool:
-    return (entries / commit / "tree").is_dir()
+    return (entries / commit / "tree").is_dir() and (entries / commit / KEPT_ATTRIBUTES).is_dir()
 
 
 def _remember(entries: Path, resolved: Resolved, release: bool) -> None:
@@ -416,7 +426,9 @@ def _remember(entries: Path, resolved: Resolved, release: bool) -> None:
 
 def _opened(source: Source, resolved: Resolved, tree: Path) -> Tree:
     root = _root(source, resolved, tree)
-    return Tree(root, _every_file(root), resolved.commit, resolved.ref, tree.resolve())
+    return Tree(
+        root, _every_file(root), resolved.commit, resolved.ref, tree.resolve(), (tree.parent / KEPT_ATTRIBUTES).resolve()
+    )
 
 
 def _root(source: Source, resolved: Resolved, tree: Path) -> Path:
@@ -437,9 +449,20 @@ def _name(source: Source) -> str:
     return f"gh:{source.location}" if source.kind == "gh" else source.location
 
 
-def _keep(body: bytes | Iterable[bytes], label: str, commit: str, entries: Path, most: Limits, what: str = "tarball") -> None:
-    """Extract the tarball ``body`` into ``entries / commit / "tree"``, which appears whole or not at all, read as
-    ``git archive`` writes it and within ``most`` (``tarball.unpack``, spec 1.10)."""
+def _keep(
+    body: bytes | Iterable[bytes],
+    label: str,
+    commit: str,
+    entries: Path,
+    most: Limits,
+    what: str = "tarball",
+    *,
+    attributes: Callable[[Path, Path], None],
+) -> None:
+    """Extract the tarball ``body`` into ``entries / commit / "tree"``, read as ``git archive`` writes it and within
+    ``most`` (``tarball.unpack``, spec 1.10), and let ``attributes`` keep the commit's ``.gitattributes`` files from
+    that tree in ``entries / commit / "attributes"``. The entry appears whole or not at all, in place of one an older
+    fastro kept without its attributes."""
     entries.mkdir(parents=True, exist_ok=True)
     work = Path(mkdtemp(prefix=".fetch-", dir=entries))
     over = f"is over {_size(most.extracted)} extracted, the most fastro keeps (1.10). Set {SIZE_VARIABLE} to raise it."
@@ -448,11 +471,22 @@ def _keep(body: bytes | Iterable[bytes], label: str, commit: str, entries: Path,
             tarball.unpack(body, commit, work / "tree", most.extracted, over)
         except tarball.Refused as refused:
             raise FetchError(f"{label}'s {what} {refused}") from None
+        attributes(work / "tree", work / KEPT_ATTRIBUTES)
         try:
             work.rename(entries / commit)
         except OSError:
             if not _kept(entries, commit):
-                raise
+                if file_kind(entries / commit, follow=False) != "directory":
+                    raise
+                stale = Path(mkdtemp(prefix=".stale-", dir=entries))
+                try:
+                    (entries / commit).rename(stale / commit)
+                    work.rename(entries / commit)
+                except OSError:
+                    if not _kept(entries, commit):
+                        raise
+                finally:
+                    shutil.rmtree(stale, ignore_errors=True)
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
@@ -474,9 +508,10 @@ def open_git(
     Raises:
         SourceError: ``FASTRO_MAX_SOURCE_MB`` or ``FASTRO_FETCH_TIMEOUT`` doesn't read (``limits``, ``stall``),
             checked first, even with ``offline``.
-        FetchError: git can't list the remote or fetch the REF, the remote has no such REF or no tag this fastro can
-            read, the fetch or its archive is over a limit or isn't one fastro keeps (1.10), the tree has no
-            ``blueprint.toml`` fastro may read where the source says, or ``offline`` finds nothing in the cache.
+        FetchError: git can't list the remote, fetch the REF, read the commit's ``.gitattributes`` files or archive
+            it, the remote has no such REF or no tag this fastro can read, the fetch or its archive is over a limit or
+            isn't one fastro keeps (1.10), the tree has no ``blueprint.toml`` fastro may read where the source says, or
+            ``offline`` finds nothing in the cache.
         MissingToolError: ``git`` isn't on ``PATH``.
         OSError: the system won't let fastro write the cache or look in it (spec 8: exit 3).
     """
@@ -566,8 +601,9 @@ def _newest(source: Source, tool: Version, remote: _Remote, entries: Path, most:
 
 
 def _fetched(source: Source, remote: _Remote, ref: str, shown: str, entries: Path, most: Limits) -> str:
-    """Fetch ``ref`` alone into a temporary repo in ``entries``, keep its commit's archive there, and give the
-    commit; messages name the ref as ``shown``. The temporary repo is removed whatever happens."""
+    """Fetch ``ref`` alone into a temporary repo in ``entries``, keep its commit's archive there with its
+    ``.gitattributes`` files, and give the commit; messages name the ref as ``shown``. The temporary repo is removed
+    whatever happens. Git failing to fetch, to read the ``.gitattributes`` files or to archive is a FetchError."""
     entries.mkdir(parents=True, exist_ok=True)
     work = Path(mkdtemp(prefix=".fetch-", dir=entries))
     ssh = f" SSH answered: {remote.ssh}" if remote.ssh else ""
@@ -587,8 +623,13 @@ def _fetched(source: Source, remote: _Remote, ref: str, shown: str, entries: Pat
         if not _kept(entries, commit):
             label = f"{source.location}@{commit}"
             try:
+                listed = apply.attribute_files(work / "repo", commit)
+            except apply.GitError as error:
+                raise FetchError(f"git can't read the .gitattributes files of {commit} of {source.location}: {error}") from None
+            kept = partial(_attributes, label, {path: apply.blob_id(data) for path, data in listed.items()}, listed.__getitem__)
+            try:
                 with apply.archive(work / "repo", commit) as chunks:
-                    _keep(chunks, label, commit, entries, most, "archive")
+                    _keep(chunks, label, commit, entries, most, "archive", attributes=kept)
             except apply.GitError as error:
                 raise FetchError(f"git can't archive {commit} of {source.location}: {error}") from None
     finally:
@@ -647,6 +688,71 @@ def _export_ignored(source: Source, tag: str, catalog: str, fetch: Fetch, enviro
         return found and export_ignored(Path(top), catalog)
 
 
+def _listed(source: Source, label: str, commit: str, fetch: Fetch, environ: Mapping[str, str]) -> dict[str, str]:
+    """The git blob id of each ``.gitattributes`` file in ``commit``'s tree that isn't a symlink, by its path, from
+    one listing of the whole tree through GitHub's API, as long as it's within 1 MB and whole (spec 1.7, 1.10).
+
+    Raises:
+        FetchError: GitHub can't be reached or answers with an error, the listing is over 1 MB, GitHub left part of
+            the tree out, or the answer isn't a listing.
+    """
+    url = f"{API}/repos/{source.location}/git/trees/{commit}?recursive=1"
+    body = fetch(url, _headers(environ, JSON), CONTENTS)
+    if len(body) > CONTENTS:
+        raise FetchError(f"{label}'s tree listing is over 1 MB, the most fastro reads through GitHub's API (1.10).")
+    try:
+        data = json.loads(body)
+    except ValueError:
+        data = None
+    entries = data.get("tree") if isinstance(data, dict) else None
+    if (
+        not isinstance(data, dict)
+        or not isinstance(entries, list)
+        or not isinstance(data.get("truncated"), bool)
+        or not all(
+            isinstance(entry, dict) and isinstance(entry.get("path"), str) and isinstance(entry.get("sha"), str)
+            for entry in entries
+        )
+    ):
+        raise FetchError(f"{label}: GitHub answered the tree listing with something that isn't one.")
+    if data["truncated"]:
+        raise FetchError(
+            f"{label}: GitHub listed only part of the tree, so fastro can't find every .gitattributes file in it (1.10)."
+        )
+    return {
+        entry["path"]: entry["sha"]
+        for entry in entries
+        if entry.get("type") == "blob" and entry.get("mode") != apply.SYMLINK and entry["path"].rsplit("/", 1)[-1] == ATTRIBUTES
+    }
+
+
+def _attributes(label: str, listed: Mapping[str, str], read: Callable[[str], bytes], tree: Path, into: Path) -> None:
+    """Keep in ``into`` each ``.gitattributes`` file of the commit of ``tree`` that ``listed`` names, by path with its
+    git blob id, and that sits in a directory ``tree`` has, as the commit holds it: copied from ``tree`` when the file
+    there has that id, and read with ``read`` when it doesn't, since ``git archive`` expands ``export-subst``
+    placeholders in it too. One in a directory ``tree`` lacks, which ``export-ignore`` left out, sets nothing on a
+    file the source contributes; nor does one at a path that isn't UTF-8, whose directory no kept tree holds (1.10).
+
+    Raises:
+        FetchError: a path in ``listed`` holds a NUL or an empty, ``.`` or ``..`` part.
+    """
+    into.mkdir()
+    for path, blob in listed.items():
+        parts = path.split("/")
+        if "\0" in path or any(part in ("", ".", "..") for part in parts):
+            raise FetchError(f"{label}'s tree names {shown(path, quoted=True)}, which isn't a path in a tree.")
+        if not utf8(path):
+            continue
+        directories = [tree.joinpath(*parts[:count]) for count in range(1, len(parts))]
+        if any(file_kind(directory, follow=False) != "directory" for directory in directories):
+            continue
+        found = tree / path
+        archived = found.read_bytes() if file_kind(found, follow=False) == "file" else None
+        kept = into / path
+        kept.parent.mkdir(parents=True, exist_ok=True)
+        kept.write_bytes(archived if archived is not None and apply.blob_id(archived) == blob else read(path))
+
+
 def _contents(source: Source, path: str, tag: str, fetch: Fetch, environ: Mapping[str, str]) -> bytes:
     """The file at ``path`` in ``tag``, through GitHub's contents API, as long as it's within 1 MB (spec 1.10).
 
@@ -658,7 +764,7 @@ def _contents(source: Source, path: str, tag: str, fetch: Fetch, environ: Mappin
     body = fetch(url, _headers(environ, RAW), CONTENTS)
     if len(body) > CONTENTS:
         raise FetchError(
-            f"gh:{source.location}'s {path} at {tag} is over 1 MB, the most fastro reads through GitHub's API (1.10)."
+            f"gh:{source.location}'s {shown(path)} at {tag} is over 1 MB, the most fastro reads through GitHub's API (1.10)."
         )
     return body
 

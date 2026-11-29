@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import hashlib
 import os
 import shlex
 import shutil
@@ -23,6 +24,8 @@ from fastro.engine.spec import RepoPath
 from fastro.tools import require
 
 GITLINK = "160000"
+SYMLINK = "120000"
+ATTRIBUTES = ".gitattributes"
 NAMES = "surrogateescape"
 EXPORT_IGNORE = "export-ignore"
 EXPORT_SUBST = "export-subst"
@@ -189,8 +192,8 @@ def export_subst(repo: Path, files: Iterable[RepoPath]) -> tuple[RepoPath, ...]:
 
 def export_subst_in(top: Path, files: Iterable[RepoPath], prefix: str = "") -> tuple[RepoPath, ...]:
     """Each of ``files``, at ``prefix`` under ``top``, that git's ``export-subst`` attribute is set on itself, by the
-    ``.gitattributes`` files under ``top`` alone: the tree a fetched source was archived as, with ``prefix`` the
-    ``#SUBDIR`` its files sit in (spec 1.7), in the order given.
+    ``.gitattributes`` files under ``top`` alone: the ones of a fetched source's commit, kept at their paths in the
+    tree it was archived as, with ``prefix`` the ``#SUBDIR`` its files sit in (spec 1.7), in the order given.
 
     Raises:
         MissingToolError: ``git`` isn't on ``PATH``.
@@ -440,6 +443,42 @@ def _size(directory: Path) -> int:
             with contextlib.suppress(FileNotFoundError):
                 total += os.lstat(os.path.join(top, name)).st_size
     return total
+
+
+def blob_id(data: bytes) -> str:
+    """The id git gives ``data`` as a blob in a SHA-1 repo."""
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
+def attribute_files(repo: Path, commit: str) -> dict[str, bytes]:
+    """Each ``.gitattributes`` file in ``commit``'s tree in the bare repo ``repo``, by its path, as the commit holds
+    it, leaving out one that's a symlink, which git doesn't read, and anything at such a path that isn't a file, a
+    submodule among them (spec 1.7).
+
+    Raises:
+        MissingToolError: ``git`` isn't on ``PATH``.
+        GitError: git can't list the tree or read a file in it.
+    """
+    env = _environment() | {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+    git = require("git")
+    listed = subprocess.run(
+        [git, f"--git-dir={repo}", "ls-tree", "-r", "-z", "--full-tree", commit], capture_output=True, env=env, cwd=repo.parent
+    )
+    if listed.returncode != 0:
+        raise GitError(_stderr(listed))
+    found = {}
+    for entry in filter(None, listed.stdout.split(b"\0")):
+        info, _, name = entry.partition(b"\t")
+        mode, kind, sha = info.decode().split(" ")
+        path = name.decode("utf-8", NAMES)
+        if kind == "blob" and mode != SYMLINK and path.rsplit("/", 1)[-1] == ATTRIBUTES:
+            blob = subprocess.run(
+                [git, f"--git-dir={repo}", "cat-file", "blob", sha], capture_output=True, env=env, cwd=repo.parent
+            )
+            if blob.returncode != 0:
+                raise GitError(_stderr(blob))
+            found[path] = blob.stdout
+    return found
 
 
 @contextlib.contextmanager

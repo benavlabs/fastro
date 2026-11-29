@@ -11,7 +11,7 @@ import signal
 import subprocess
 import tempfile
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -710,6 +710,7 @@ def test_a_git_source_and_a_gh_tarball_of_the_same_commit_give_the_same_tree_wha
     answers = {
         f"https://api.github.com/repos/acme/bp/commits/{commit}": commit.encode(),
         f"https://api.github.com/repos/acme/bp/tarball/{commit}": body,
+        f"https://api.github.com/repos/acme/bp/git/trees/{commit}?recursive=1": b'{"tree": [], "truncated": false}',
     }
 
     def fetch(url: str, headers: Mapping[str, str], limit: int | None = None) -> bytes:
@@ -1045,3 +1046,145 @@ def test_a_github_ssh_listing_that_stalls_falls_back_to_https(
 
 def _git_bytes(repo: Path, *arguments: str) -> bytes:
     return subprocess.run(["git", "-C", str(repo), *arguments], check=True, capture_output=True).stdout
+
+
+def test_a_gitattributes_the_archive_lacks_is_read_from_the_commit_and_kept_beside_the_tree(
+    remote: tuple[Path, Path], tmp_path: Path
+) -> None:
+    work, _ = remote
+    root = "/.gitattributes export-ignore\ndocs/ export-ignore\nrun.sh export-subst\n"
+    _commit(
+        work,
+        {
+            "blueprint.toml": CATALOG.format(requires=">=0"),
+            "run.sh": "#!/bin/sh\n",
+            "src/app.py": "x\n",
+            "src/.gitattributes": "*.py text\n",
+            "docs/.gitattributes": "*.md export-subst\n",
+            ".gitattributes": root,
+        },
+    )
+    _push(work)
+    cache = tmp_path / "cache"
+
+    tree = open_git(parse(_source("main")), TOOL, cache, environ={})
+
+    assert ".gitattributes" not in _files(tree)
+    assert tree.commit is not None and tree.attributes is not None
+    assert tree.attributes == (_entries(cache) / tree.commit / "attributes").resolve()
+    kept = {
+        path.relative_to(tree.attributes).as_posix(): path.read_text() for path in tree.attributes.rglob("*") if path.is_file()
+    }
+    assert kept == {".gitattributes": root, "src/.gitattributes": "*.py text\n"}
+    assert apply.export_subst_in(tree.attributes, [RepoPath("run.sh"), RepoPath("src/app.py")]) == (RepoPath("run.sh"),)
+    assert open_git(parse(_source("main")), TOOL, cache, offline=True, environ={}).attributes == tree.attributes
+
+
+def test_a_symlinked_or_misnamed_gitattributes_the_archive_lacks_isn_t_kept(remote: tuple[Path, Path], tmp_path: Path) -> None:
+    work, _ = remote
+    (work / "lib").mkdir()
+    (work / "lib" / ".gitattributes").symlink_to("../blueprint.toml")
+    root = "lib/.gitattributes export-ignore\nlib/x.gitattributes export-ignore\n"
+    _commit(
+        work,
+        {
+            "blueprint.toml": CATALOG.format(requires=">=0"),
+            "lib/a.py": "x\n",
+            "lib/x.gitattributes": "* export-subst\n",
+            ".gitattributes": root,
+        },
+    )
+    _push(work)
+
+    tree = open_git(parse(_source("main")), TOOL, tmp_path / "cache", environ={})
+
+    assert tree.attributes is not None
+    assert sorted(path.relative_to(tree.attributes).as_posix() for path in tree.attributes.rglob("*")) == [".gitattributes"]
+
+
+@pytest.mark.parametrize("subcommand", ["ls-tree", "cat-file"])
+def test_git_failing_to_read_a_commit_s_gitattributes_fails_the_fetch_and_nothing_is_kept(
+    remote: tuple[Path, Path], tmp_path: Path, failing_git: Callable[..., str], monkeypatch: pytest.MonkeyPatch, subcommand: str
+) -> None:
+    work, _ = remote
+    commit = _commit(work, {"blueprint.toml": CATALOG.format(requires=">=0"), ".gitattributes": "* text\n"})
+    _push(work)
+    monkeypatch.setenv("PATH", failing_git(subcommand))
+
+    with pytest.raises(FetchError) as failed:
+        open_git(parse(_source("main")), TOOL, tmp_path / "cache", environ={})
+
+    assert str(failed.value) == (
+        f"git can't read the .gitattributes files of {commit} of git+{HTTPS}: fatal: {subcommand} broke"
+    )
+    assert sorted(os.listdir(_entries(tmp_path / "cache"))) == []
+
+
+def test_a_submodule_named_gitattributes_isn_t_read_as_one(remote: tuple[Path, Path], tmp_path: Path) -> None:
+    work, _ = remote
+    _commit(work, {"blueprint.toml": CATALOG.format(requires=">=0"), "lib/a.py": "x\n"})
+    _git(work, "update-index", "--add", "--cacheinfo", f"160000,{'1' * 40},lib/.gitattributes")
+    _git(work, "-c", "user.email=a@b", "-c", "user.name=a", "commit", "-qm", "gitlink")
+    _push(work)
+
+    tree = open_git(parse(_source("main")), TOOL, tmp_path / "cache", environ={})
+
+    assert tree.attributes is not None
+    assert list(tree.attributes.rglob("*")) == []
+
+
+def test_a_gitattributes_in_a_directory_export_ignore_leaves_out_and_that_isn_t_utf_8_is_passed_over(
+    remote: tuple[Path, Path], tmp_path: Path
+) -> None:
+    work, _ = remote
+    _commit(work, {"blueprint.toml": CATALOG.format(requires=">=0")})
+
+    def stored(data: bytes) -> str:
+        made = subprocess.run(
+            ["git", "-C", str(work), "hash-object", "-w", "--stdin"], input=data, capture_output=True, check=True
+        )
+        return made.stdout.decode().strip()
+
+    def tree(*entries: bytes) -> str:
+        made = subprocess.run(
+            ["git", "-C", str(work), "mktree", "-z"], input=b"".join(entries), capture_output=True, check=True
+        )
+        return made.stdout.decode().strip()
+
+    root = b"caf* export-ignore\n"
+    inner = tree(b"100644 blob " + stored(b"* export-subst\n").encode() + b"\t.gitattributes\0")
+    top = tree(
+        b"100644 blob " + stored(root).encode() + b"\t.gitattributes\0",
+        b"100644 blob " + stored(CATALOG.format(requires=">=0").encode()).encode() + b"\tblueprint.toml\0",
+        b"040000 tree " + inner.encode() + b"\tcaf\xe9\0",
+    )
+    parent = _git(work, "rev-parse", "HEAD").strip()
+    commit = subprocess.run(
+        ["git", "-C", str(work), "-c", "user.email=a@b", "-c", "user.name=a", "commit-tree", top, "-p", parent, "-m", "odd"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    _git(work, "update-ref", "refs/heads/main", commit)
+    _push(work)
+
+    opened = open_git(parse(_source("main")), TOOL, tmp_path / "cache", environ={})
+
+    assert opened.commit == commit
+    assert _files(opened) == [".gitattributes", "blueprint.toml"]
+    assert opened.attributes is not None
+    assert [path.relative_to(opened.attributes).as_posix() for path in opened.attributes.rglob("*")] == [".gitattributes"]
+
+
+def test_a_gitattributes_git_archive_expanded_is_kept_as_the_commit_holds_it(remote: tuple[Path, Path], tmp_path: Path) -> None:
+    work, _ = remote
+    text = ".gitattributes export-subst\n$Format:%n$conf.py export-subst\n"
+    _commit(work, {"blueprint.toml": CATALOG.format(requires=">=0"), "conf.py": "x\n", ".gitattributes": text})
+    _push(work)
+
+    tree = open_git(parse(_source("main")), TOOL, tmp_path / "cache", environ={})
+
+    assert tree.attributes is not None
+    assert (tree.root / ".gitattributes").read_text() != text
+    assert (tree.attributes / ".gitattributes").read_text() == text
+    assert apply.export_subst_in(tree.attributes, [RepoPath("conf.py")]) == ()
