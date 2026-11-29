@@ -319,10 +319,10 @@ def _git(arguments: Sequence[str], env: Mapping[str, str], cwd: Path | None = No
         GitError: git exits with an error.
     """
     git = require("git")
-    done = subprocess.run([git, *arguments], capture_output=True, text=True, env=dict(env), stdin=subprocess.DEVNULL, cwd=cwd)
+    done = subprocess.run([git, *arguments], capture_output=True, env=dict(env), stdin=subprocess.DEVNULL, cwd=cwd)
     if done.returncode != 0:
-        raise GitError(done.stderr.strip() or f"git exited {done.returncode}")
-    return done.stdout
+        raise GitError(_stderr(done))
+    return done.stdout.decode("utf-8", "replace")
 
 
 def remote_refs(url: str, token: str | None, stall: int = STALL) -> dict[str, str]:

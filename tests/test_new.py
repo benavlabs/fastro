@@ -225,6 +225,26 @@ def test_the_default_preset_is_standard_when_the_catalog_has_one(mini: Path) -> 
             ("acme", "--template", "minimal", "--with", "caf\udce9", "--without", "caf\udce9"),
             "error: --with caf\\xe9 and --without caf\\xe9 ask for opposite things. Pass one of them.\n",
         ),
+        (
+            ("acme", "--template", "minimal", "--with", "cach\udce9"),
+            "error: 'cach\\xe9' isn't a feature of this catalog. Did you mean 'cache'?\n",
+        ),
+        (
+            ("acme", "--template", "minimal", "--without", "zz\udce9"),
+            "error: 'zz\\xe9' isn't a feature of this catalog. The features are accounts, billing, cache, tasks, admin.\n",
+        ),
+        (
+            ("acme", "--template", "full", "-o", "zz\udce9.backend=redis"),
+            "error: 'zz\\xe9' isn't a feature of this catalog. The features are accounts, billing, cache, tasks, admin.\n",
+        ),
+        (
+            ("acme", "--template", "full", "-o", "cache.zz\udce9=redis"),
+            "error: 'cache.zz\\xe9' isn't an option of cache. The options of cache are backend.\n",
+        ),
+        (
+            ("acme", "--template", "full", "-o", "cache.backend=dis\udce9"),
+            "error: 'dis\\xe9' isn't a choice of cache.backend. The choices are memory, redis.\n",
+        ),
     ],
     ids=[
         "no-name",
@@ -245,6 +265,11 @@ def test_the_default_preset_is_standard_when_the_catalog_has_one(mini: Path) -> 
         "option-twice-same-value-long-flag",
         "with-and-without",
         "with-and-without-not-utf-8",
+        "unknown-with-not-utf-8",
+        "unknown-without-not-utf-8",
+        "unknown-option-feature-not-utf-8",
+        "unknown-option-not-utf-8",
+        "bad-choice-not-utf-8",
     ],
 )
 def test_a_usage_error_exits_2_and_writes_nothing(mini: Path, arguments: tuple[str, ...], message: str) -> None:

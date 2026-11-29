@@ -15,12 +15,14 @@ from packaging.version import Version
 from fastro.apply import (
     ApplyError,
     Change,
+    GitError,
     RepositoryError,
     apply,
     changes,
     check,
     export_subst,
     export_subst_in,
+    fetch,
     gitlinks,
     head_commit,
     tracked_files,
@@ -844,3 +846,17 @@ def test_a_submodule_under_a_root_inside_the_work_tree_isn_t_a_tracked_file(tmp_
 
     assert gitlinks(repo / "bp") == frozenset({"vendor/lib"})
     assert tracked_files(repo / "bp") == (RepoPath("app.py"),)
+
+
+@pytest.mark.parametrize(
+    ("said", "quoted"), [(b"fatal: caf\xe9\n", "fatal: caf\ufffd"), (b"", "git exited 128")], ids=["not-utf-8", "silent"]
+)
+def test_what_git_says_when_a_fetch_s_repo_can_t_be_made_is_read_with_replacement_characters_or_named_by_its_exit(
+    tmp_path: Path, failing_git: Callable[..., str], monkeypatch: pytest.MonkeyPatch, said: bytes, quoted: str
+) -> None:
+    monkeypatch.setenv("PATH", failing_git("init", said))
+
+    with pytest.raises(GitError) as refused:
+        fetch("https://example.test/acme/bp", "main", None, tmp_path / "repo", 10**9, 60)
+
+    assert str(refused.value) == quoted

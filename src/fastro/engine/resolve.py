@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from fastro.engine import conditions
 from fastro.engine.blueprint import Blueprint, Contribution, Contributions, Feature
 from fastro.engine.conditions import Condition
+from fastro.engine.files import shown
 from fastro.engine.positions import KeyPath
 from fastro.engine.problems import key_name
 from fastro.engine.spec import RepoPath
@@ -30,7 +31,7 @@ class UnknownFeature(SelectionError):
         names = list(known)
         close = difflib.get_close_matches(name, names, n=1)
         hint = f"Did you mean {close[0]!r}?" if close else f"The features are {', '.join(names)}."
-        super().__init__(f"{name!r} isn't a feature of this catalog. {hint}")
+        super().__init__(f"{shown(name, quoted=True)} isn't a feature of this catalog. {hint}")
 
 
 class OptionError(SelectionError):
@@ -128,10 +129,10 @@ def _options(
             close = difflib.get_close_matches(option, options, n=1)
             listing = f"The options of {feature} are {', '.join(options)}." if options else f"{feature} has no options."
             hint = f"Did you mean {close[0]!r}?" if close else listing
-            raise OptionError(f"'{feature}.{option}' isn't an option of {feature}. {hint}")
+            raise OptionError(f"{shown(f'{feature}.{option}', quoted=True)} isn't an option of {feature}. {hint}")
         if value not in options[option].choices:
             choices = ", ".join(options[option].choices)
-            raise OptionError(f"{value!r} isn't a choice of {feature}.{option}. The choices are {choices}.")
+            raise OptionError(f"{shown(value, quoted=True)} isn't a choice of {feature}.{option}. The choices are {choices}.")
     return {
         (feature, name): chosen.get((feature, name), option.default)
         for feature in selected
