@@ -17,10 +17,12 @@ from typer.testing import CliRunner, Result
 from fastro import cli
 from fastro.apply import RepositoryError
 from fastro.engine import lock
+from fastro.engine.files import shown
 from fastro.sources import NotFound, Source, Tree, open_gh, open_path, parse
 from fastro.tools import NotInstalled
 
 MINI = Path(__file__).parent / "fixtures" / "blueprints" / "mini"
+NOT_UTF8_SOURCE = "isn't UTF-8, and a source's path, OWNER/REPO, URL, REF and #SUBDIR must be (1.7, 8). Name it in UTF-8."
 PRESETS_KEY = 'requires_fastro = ">=0.1.0.dev0"\n'
 
 
@@ -321,10 +323,10 @@ def test_a_catalog_for_another_fastro_exits_3(mini: Path) -> None:
     assert not Path("acme").exists()
 
 
-def test_a_path_source_that_doesn_t_exist_is_a_usage_error_named_with_escapes(mini: Path) -> None:
-    result = _new("acme", "--from", "./caf\udce9", "--template", "minimal")
+def test_a_path_source_that_doesn_t_exist_is_a_usage_error(mini: Path) -> None:
+    result = _new("acme", "--from", "./caf\u00e9", "--template", "minimal")
 
-    assert (result.exit_code, result.stderr) == (2, "error: caf\\xe9 doesn't exist. Pass a blueprint repo's directory.\n")
+    assert (result.exit_code, result.stderr) == (2, "error: caf\u00e9 doesn't exist. Pass a blueprint repo's directory.\n")
 
 
 def test_the_lock_records_a_path_source_relative_to_the_project_with_its_subdir_and_commit(tmp_path: Path, mini: Path) -> None:
@@ -494,7 +496,7 @@ def test_the_help_names_each_source_form_with_its_optional_ref(mini: Path) -> No
     [
         (
             "../blueprints/mini#caf\udce9",
-            "../blueprints/mini#caf\\xe9 isn't a directory. Name a directory inside ../blueprints/mini.",
+            f"'../blueprints/mini#caf\\xe9' {NOT_UTF8_SOURCE}",
         ),
         (
             "git+https://h/p\udce9@",
@@ -505,8 +507,13 @@ def test_the_help_names_each_source_form_with_its_optional_ref(mini: Path) -> No
             "'caf\\xe9' isn't a source: write a path (absolute, ./ or ../), gh:OWNER/REPO[@REF], git+ssh://… or "
             "git+https://…, or a registry name, then an optional #SUBDIR.",
         ),
+        (
+            "gh:ac\udce9me/mini",
+            "'gh:ac\\xe9me/mini' isn't a source: write a path (absolute, ./ or ../), gh:OWNER/REPO[@REF], git+ssh://… or "
+            "git+https://…, or a registry name, then an optional #SUBDIR.",
+        ),
     ],
-    ids=["subdir-missing", "empty-ref", "not-a-source"],
+    ids=["subdir-not-utf-8", "empty-ref", "not-a-source", "gh-repo"],
 )
 def test_a_source_given_with_bytes_that_aren_t_utf_8_is_named_with_escapes(mini: Path, given: str, message: str) -> None:
     result = _new("acme", "--from", given, "--template", "minimal")
@@ -769,22 +776,12 @@ def test_a_source_path_through_a_symlink_and_up_again_is_recorded_from_where_it_
             "Leave --include-untracked out.",
         ),
         (
-            ("--from", "git+https://example.com/caf\udce9", "--include-untracked"),
-            "--include-untracked adds a PATH source's untracked files, and git+https://example.com/caf\\xe9 isn't a "
-            "PATH source. Leave --include-untracked out.",
-        ),
-        (
             ("--from", "../blueprints/mini", "--offline"),
             "--offline reads a fetched source from the cache alone, and ../blueprints/mini is a PATH source, which fastro "
             "never fetches. Leave --offline out.",
         ),
-        (
-            ("--from", "../blueprints/caf\udce9", "--offline"),
-            "--offline reads a fetched source from the cache alone, and ../blueprints/caf\\xe9 is a PATH source, which "
-            "fastro never fetches. Leave --offline out.",
-        ),
     ],
-    ids=["gh", "git", "default", "git-not-utf-8", "path", "path-not-utf-8"],
+    ids=["gh", "git", "default", "path"],
 )
 def test_a_source_flag_that_does_nothing_for_the_source_is_a_usage_error_before_anything_is_fetched(
     tmp_path: Path, mini: Path, arguments: tuple[str, ...], message: str
@@ -894,3 +891,69 @@ def test_a_gh_source_refuses_a_file_a_gitattributes_the_tarball_lacks_marks_expo
     assert result.exit_code == 1
     assert "backend/src/app.py has git's export-subst attribute set" in result.stderr
     assert not Path("acme").exists()
+
+
+@pytest.mark.parametrize(
+    "given",
+    [
+        "../blueprints/caf\udce9",
+        "gh:acme/mini@v\udce9",
+        "gh:acme/mini@v1#s\udce9",
+        "git+https://example.test/b\udce9p",
+        "git+https://example.test/bp@r\udce9",
+        "git+ssh://git@example.test/bp#s\udce9",
+    ],
+    ids=["path", "gh-ref", "gh-subdir", "git-url", "git-ref", "git-subdir"],
+)
+@pytest.mark.parametrize("flags", [(), ("--offline",), ("--include-untracked",)], ids=["plain", "offline", "untracked"])
+def test_a_source_that_isn_t_utf_8_is_a_usage_error_before_anything_is_fetched(
+    tmp_path: Path, mini: Path, given: str, flags: tuple[str, ...]
+) -> None:
+    arguments = ["acme", "--from", given, "--template", "minimal", *flags]
+
+    result = _new(*arguments, environ={"FASTRO_CACHE_DIR": str(tmp_path / "cache"), "PATH": ""})
+
+    assert (result.exit_code, result.stderr) == (
+        2,
+        f"error: {shown(given, quoted=True)} {NOT_UTF8_SOURCE}\n",
+    )
+    assert not (tmp_path / "cache").exists()
+    assert os.listdir(".") == []
+
+
+def test_a_default_source_that_isn_t_utf_8_is_a_usage_error(tmp_path: Path, mini: Path) -> None:
+    result = _new(
+        "acme",
+        "--template",
+        "minimal",
+        environ={"FASTRO_BLUEPRINT": "gh:acme/mini@v\udce9", "FASTRO_CACHE_DIR": str(tmp_path / "cache"), "PATH": ""},
+    )
+
+    assert (result.exit_code, result.stderr) == (
+        2,
+        f"error: 'gh:acme/mini@v\\xe9' {NOT_UTF8_SOURCE}\n",
+    )
+    assert not (tmp_path / "cache").exists()
+    assert os.listdir(".") == []
+
+
+def test_a_path_source_under_a_directory_that_isn_t_utf_8_is_a_usage_error(
+    tmp_path: Path, mini: Path, monkeypatch: pytest.MonkeyPatch, takes_non_utf8_names: bool
+) -> None:
+    odd = tmp_path / "caf\udce9"
+    if not takes_non_utf8_names:
+        with pytest.raises(OSError, match="Illegal byte sequence"):
+            odd.mkdir()
+        return
+    odd.mkdir()
+    shutil.copytree(mini, odd / "mini")
+    monkeypatch.chdir(odd)
+
+    result = _new("acme", str(tmp_path / "out"), "--from", "./mini", "--template", "minimal")
+
+    assert (result.exit_code, result.stderr) == (
+        2,
+        f"error: {tmp_path}/caf\\xe9/mini isn't a UTF-8 path, and fastro reads a source only at one (1.7). Name a "
+        "directory whose path is UTF-8.\n",
+    )
+    assert not (tmp_path / "out").exists()

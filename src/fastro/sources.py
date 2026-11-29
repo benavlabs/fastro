@@ -185,7 +185,7 @@ def parse(text: str) -> Source:
     """``text`` as a source: a named blueprint stands for its source (spec 1.7).
 
     Raises:
-        SourceError: ``text`` names no named blueprint and doesn't read as a source.
+        SourceError: ``text`` names no named blueprint and doesn't read as a source, or isn't UTF-8 (8).
     """
     name, hash_, subdir_given = text.partition("#")
     if name in UNCONFIRMED:
@@ -219,6 +219,11 @@ def parse(text: str) -> Source:
         raise SourceError(
             f"{shown(text, quoted=True)} isn't a named blueprint: use one of {', '.join(NAMED)}, or a source (1.7)."
         )
+    if not utf8(written):
+        raise SourceError(
+            f"{shown(text, quoted=True)} isn't UTF-8, and a source's path, OWNER/REPO, URL, REF and #SUBDIR must be "
+            "(1.7, 8). Name it in UTF-8."
+        )
     return Source(kind, location, ref or None, subdir or None)
 
 
@@ -240,9 +245,10 @@ def open_path(source: Source, include_untracked: bool = False) -> Tree:
     when ``include_untracked`` asks, and records ``HEAD``'s commit; anywhere else it contributes every file.
 
     Raises:
-        SourceError: the path doesn't exist or isn't a directory, ``#SUBDIR`` leads outside it, there's no
-            ``blueprint.toml`` or 1.10 rules it out; git says it isn't in a work tree though a ``.git`` sits there or
-            above, its work tree has no commit yet, or it doesn't contribute its ``blueprint.toml``.
+        SourceError: the path doesn't exist or isn't a directory, ``#SUBDIR`` leads outside it, the directory's
+            resolved path isn't UTF-8, there's no ``blueprint.toml`` or 1.10 rules it out; git says it isn't in a work
+            tree though a ``.git`` sits there or above, its work tree has no commit yet, or it doesn't contribute its
+            ``blueprint.toml``.
         MissingToolError: it's in a git work tree, and ``git`` isn't on ``PATH``.
         AttributesError: git fails to check the attributes of its files.
         OSError: the system won't let fastro look (spec 8: exit 3).
@@ -258,6 +264,11 @@ def open_path(source: Source, include_untracked: bool = False) -> Tree:
         raise SourceError(f"{named}{at} leads outside {named}. Name a directory inside it.")
     if not root.is_dir():
         raise SourceError(f"{named}{at} isn't a directory. Name a directory inside {named}.")
+    if not utf8(str(root)):
+        raise SourceError(
+            f"{shown(str(root))} isn't a UTF-8 path, and fastro reads a source only at one (1.7). Name a directory "
+            "whose path is UTF-8."
+        )
     catalog = root / CATALOG
     if not present(catalog):
         raise SourceError(f"{shown(str(root))} has no {CATALOG}. Pass a blueprint repo's directory.")
