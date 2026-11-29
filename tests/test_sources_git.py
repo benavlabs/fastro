@@ -9,6 +9,7 @@ import os
 import re
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 from collections.abc import Callable, Mapping
@@ -1188,3 +1189,54 @@ def test_a_gitattributes_git_archive_expanded_is_kept_as_the_commit_holds_it(rem
     assert (tree.root / ".gitattributes").read_text() != text
     assert (tree.attributes / ".gitattributes").read_text() == text
     assert apply.export_subst_in(tree.attributes, [RepoPath("conf.py")]) == ()
+
+
+def test_a_configured_ssh_command_that_isn_t_utf_8_reaches_ssh_byte_for_byte(
+    config: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in ("GIT_SSH_COMMAND", "GIT_SSH"):
+        monkeypatch.delenv(name, raising=False)
+    seen = tmp_path / "seen"
+    fake = tmp_path / "fake-ssh"
+    fake.write_text(
+        f"#!{sys.executable}\nimport os, sys\n"
+        f"open({str(seen)!r}, 'wb').write(b'\\0'.join(os.fsencode(argument) for argument in sys.argv[1:]))\n"
+        "sys.exit(255)\n"
+    )
+    fake.chmod(0o755)
+    config.write_bytes(b"[core]\n\tsshCommand = " + str(fake).encode() + b" caf\xe9\n")
+
+    with pytest.raises(apply.GitError):
+        apply.remote_refs("ssh://git@example.test/acme/bp.git", None)
+
+    assert seen.read_bytes().split(b"\0")[0] == b"caf\xe9"
+
+
+@pytest.mark.parametrize(
+    ("said", "quoted"), [(b"fatal: caf\xe9\n", "fatal: caf�"), (b"", "git exited 128")], ids=["not-utf-8", "silent"]
+)
+def test_git_failing_to_list_its_repo_variables_is_a_git_error_saying_so(
+    failing_git: Callable[..., str], monkeypatch: pytest.MonkeyPatch, said: bytes, quoted: str
+) -> None:
+    monkeypatch.setenv("PATH", failing_git("--local-env-vars", said))
+
+    with pytest.raises(apply.GitError) as failed:
+        apply._environment()
+
+    assert str(failed.value) == f"git can't list the variables that name a repo: {quoted}"
+
+
+def test_git_failing_to_list_its_repo_variables_fails_a_fetch(
+    remote: tuple[Path, Path], tmp_path: Path, failing_git: Callable[..., str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    work, _ = remote
+    _commit(work, {"blueprint.toml": CATALOG.format(requires=">=0")})
+    _push(work)
+    monkeypatch.setenv("PATH", failing_git("--local-env-vars"))
+
+    with pytest.raises(FetchError) as failed:
+        open_git(parse(_source("main")), TOOL, tmp_path / "cache", environ={})
+
+    assert str(failed.value) == (
+        f"git can't list the refs of git+{HTTPS}: git can't list the variables that name a repo: fatal: --local-env-vars broke"
+    )

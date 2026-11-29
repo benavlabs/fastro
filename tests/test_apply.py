@@ -14,6 +14,7 @@ from packaging.version import Version
 
 from fastro.apply import (
     ApplyError,
+    AttributesError,
     Change,
     GitError,
     RepositoryError,
@@ -860,3 +861,42 @@ def test_what_git_says_when_a_fetch_s_repo_can_t_be_made_is_read_with_replacemen
         fetch("https://example.test/acme/bp", "main", None, tmp_path / "repo", 10**9, 60)
 
     assert str(refused.value) == quoted
+
+
+@pytest.mark.parametrize(
+    ("said", "quoted"), [(b"fatal: caf\xe9\n", "fatal: caf�"), (b"", "git exited 128")], ids=["not-utf-8", "silent"]
+)
+def test_what_git_says_when_a_directory_isn_t_in_a_work_tree_is_read_with_replacement_characters(
+    tmp_path: Path, failing_git: Callable[..., str], monkeypatch: pytest.MonkeyPatch, said: bytes, quoted: str
+) -> None:
+    repo = _repo(tmp_path / "repo", {"a.txt": "x\n"})
+    monkeypatch.setenv("PATH", failing_git("--show-toplevel", said))
+
+    with pytest.raises(RepositoryError) as refused:
+        export_subst(repo, [RepoPath("a.txt")])
+
+    assert str(refused.value) == f"{repo} isn't in a git work tree: {quoted}"
+
+
+def test_a_head_git_won_t_name_reads_as_no_commit_whatever_git_says(
+    tmp_path: Path, failing_git: Callable[..., str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = _repo(tmp_path / "repo", {"a.txt": "x\n"})
+    monkeypatch.setenv("PATH", failing_git("--verify", b"fatal: caf\xe9\n"))
+
+    assert head_commit(repo) is None
+
+
+def test_git_failing_to_list_its_repo_variables_fails_the_attribute_check(
+    tmp_path: Path, failing_git: Callable[..., str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = _repo(tmp_path / "repo", {"a.txt": "x\n"})
+    monkeypatch.setenv("PATH", failing_git("--local-env-vars"))
+
+    with pytest.raises(AttributesError) as failed:
+        export_subst(repo, [RepoPath("a.txt")])
+
+    assert str(failed.value) == (
+        f"git can't check the attributes of the files in {repo.resolve()}: git can't list the variables that name a repo: "
+        "fatal: --local-env-vars broke"
+    )

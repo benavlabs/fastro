@@ -149,16 +149,10 @@ def _place(repo: Path) -> tuple[Path, str]:
         RepositoryError: git says ``repo`` isn't in a work tree, quoting it.
     """
     git = require("git")
-    where = subprocess.run(
-        [git, "-C", str(repo), "rev-parse", "--show-toplevel", "--show-prefix"],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors=NAMES,
-    )
+    where = subprocess.run([git, "-C", str(repo), "rev-parse", "--show-toplevel", "--show-prefix"], capture_output=True)
     if where.returncode != 0:
-        raise RepositoryError(f"{shown(str(repo))} isn't in a git work tree: {where.stderr.strip()}")
-    top, prefix = where.stdout.split("\n")[:2]
+        raise RepositoryError(f"{shown(str(repo))} isn't in a git work tree: {_stderr(where)}")
+    top, prefix = where.stdout.decode("utf-8", NAMES).split("\n")[:2]
     return Path(top), prefix
 
 
@@ -171,8 +165,8 @@ def head_commit(repo: Path) -> str | None:
     """
     _place(repo)
     git = require("git")
-    head = subprocess.run([git, "-C", str(repo), "rev-parse", "--verify", "-q", "HEAD"], capture_output=True, text=True)
-    return head.stdout.strip() if head.returncode == 0 else None
+    head = subprocess.run([git, "-C", str(repo), "rev-parse", "--verify", "-q", "HEAD"], capture_output=True)
+    return head.stdout.decode("ascii", "replace").strip() if head.returncode == 0 else None
 
 
 def export_subst(repo: Path, files: Iterable[RepoPath]) -> tuple[RepoPath, ...]:
@@ -215,7 +209,10 @@ def _set(repo: Path, names: Sequence[str], attribute: str) -> set[str]:
     if not names:
         return set()
     git = require("git")
-    env = _environment()
+    try:
+        env = _environment()
+    except GitError as error:
+        raise AttributesError(f"git can't check the attributes of the files in {shown(str(repo))}: {error}") from None
     with tempfile.TemporaryDirectory(prefix="fastro-attributes-") as empty:
         made = subprocess.run([git, "init", "-q", "--bare", "--template=", empty], capture_output=True, env=env)
         if made.returncode != 0:
@@ -259,14 +256,17 @@ def _environment(remote: bool = False, token: str | None = None, cwd: Path | Non
     ``https://github.com/`` as a header, set through git's environment config so it's in no argv and no config
     file. Its transfer aborts below ``LOW_SPEED`` bytes a second for ``stall`` seconds, and SSH gives up connecting
     after ``CONNECT`` seconds (spec 1.7). ``cwd`` is where git runs, and no repo is looked for above it, or in it
-    unless it's one.
+    unless it's one. A configured ``core.sshCommand`` reaches ssh byte for byte, UTF-8 or not.
 
     Raises:
         MissingToolError: ``git`` isn't on ``PATH``.
+        GitError: git can't list the variables that name a repo.
     """
     git = require("git")
-    local = subprocess.run([git, "rev-parse", "--local-env-vars"], capture_output=True, text=True, check=True)
-    unset = {*local.stdout.split(), "GIT_ATTR_SOURCE"}
+    local = subprocess.run([git, "rev-parse", "--local-env-vars"], capture_output=True)
+    if local.returncode != 0:
+        raise GitError(f"git can't list the variables that name a repo: {_stderr(local)}")
+    unset = {*local.stdout.decode("ascii", "replace").split(), "GIT_ATTR_SOURCE"}
     env = {name: value for name, value in os.environ.items() if name not in unset} | {"GIT_ATTR_NOSYSTEM": "1"}
     if not remote:
         return env
@@ -296,12 +296,11 @@ def _environment(remote: bool = False, token: str | None = None, cwd: Path | Non
         configured = subprocess.run(
             [git, "config", "--get", "core.sshCommand"],
             capture_output=True,
-            text=True,
             env=env,
             stdin=subprocess.DEVNULL,
             cwd=cwd,
         )
-        ssh = configured.stdout.strip()
+        ssh = os.fsdecode(configured.stdout.strip())
     if not ssh:
         ssh = shlex.quote(os.environ["GIT_SSH"]) if os.environ.get("GIT_SSH") else "ssh"
     env["GIT_SSH_COMMAND"] = f"{ssh} -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout={CONNECT}"
