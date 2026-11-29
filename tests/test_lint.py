@@ -311,6 +311,22 @@ def test_a_declared_file_path_that_isnt_tracked_is_bp002_at_its_line(repo: Path)
     assert finding["fix"] == "Fix the path, or add the file to git."
 
 
+def test_a_declared_file_path_git_records_as_a_submodule_is_bp002_since_no_project_receives_it(repo: Path) -> None:
+    path = "backend/tests/test_accounts.py"
+    _git(repo, "rm", "-q", "--cached", path)
+    (repo / path).unlink()
+    (repo / path).mkdir()
+    _git(repo, "update-index", "--add", "--cacheinfo", f"160000,{'1' * 40},{path}")
+
+    (finding,) = _findings()
+
+    assert (finding["file"], finding["code"], finding["message"]) == (
+        "blueprint.toml",
+        "BP002",
+        f"features.accounts.paths[1]: '{path}' isn't a tracked file in the repo.",
+    )
+
+
 def test_a_declared_file_path_export_ignore_marks_is_bp002_since_no_project_receives_it(repo: Path) -> None:
     (repo / ".gitattributes").write_text("backend/tests/ export-ignore\n")
     _git(repo, "add", ".gitattributes")

@@ -7,6 +7,7 @@ import subprocess
 from collections.abc import Callable, Mapping
 from dataclasses import replace
 from pathlib import Path
+from typing import NoReturn
 
 import pytest
 from packaging.version import Version
@@ -670,10 +671,10 @@ def test_a_catalog_fastro_can_t_open_exits_3_naming_it(mini: Path) -> None:
 
 
 def test_a_repository_git_won_t_read_while_writing_exits_3(mini: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    def broken(repo: Path) -> frozenset[str]:
+    def broken(repo: Path, files: object) -> NoReturn:
         raise RepositoryError(f"{repo} isn't a git repository: fatal: bad index")
 
-    monkeypatch.setattr("fastro.commands.new.gitlinks", broken)
+    monkeypatch.setattr("fastro.commands.new.export_subst", broken)
 
     result = _new("acme", "--from", "../blueprints/mini", "--template", "minimal")
 
@@ -822,3 +823,19 @@ def test_a_failing_attribute_check_exits_3_with_fastro_s_message(
         f"error: git can't check the attributes of the files in {where.resolve()}: fatal: check-attr broke\n",
     )
     assert not Path("acme").exists()
+
+
+def test_a_work_tree_source_leaves_out_a_checked_out_submodule_as_git_archive_does(mini: Path) -> None:
+    vendor = mini / "backend" / "vendor"
+    vendor.mkdir()
+    (vendor / "inside.py").write_text("x\n")
+    _commit(vendor)
+    _git(mini, "add", "backend/vendor")
+    _git(mini, "-c", "user.email=a@b", "-c", "user.name=a", "commit", "-qm", "vendor")
+
+    result = _new("acme", "--from", "../blueprints/mini", "--template", "minimal")
+
+    assert (result.exit_code, result.stderr) == (0, "")
+    assert Path("acme/backend").is_dir()
+    assert not Path("acme/backend/vendor").exists()
+    assert "backend/vendor" not in Path("acme/.fastro/lock.toml").read_text()

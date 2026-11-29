@@ -5,7 +5,7 @@ snapshot, every refusal made before anything is written."""
 from __future__ import annotations
 
 import os
-from collections.abc import Container, Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
@@ -55,13 +55,12 @@ def create(
     blueprint: Provenance,
     force: bool = False,
     marked: Marked = _unmarked,
-    submodules: Container[str] = frozenset(),
 ) -> Created:
     """Write the project ``selection`` gives from ``tree`` into ``target``, named ``name``: what ``assemble`` gives,
     ``fastro.toml`` with the features in ``asked`` and the options in ``chosen`` (3), ``.fastro/blueprint.toml`` as
     the source holds it, ``.fastro/lock.toml`` recording ``blueprint``, the closed selection, every option and each
     file's origin and sha256, and the base snapshot with ``.fastro/.gitattributes`` (4). ``marked`` gives the files
-    git's ``export-subst`` attribute is set on, and ``submodules`` the paths git records as a submodule.
+    git's ``export-subst`` attribute is set on.
 
     With ``force``, ``target`` may hold files already: each one ``new`` writes is replaced by a new file, and the rest
     stay (4).
@@ -96,7 +95,7 @@ def create(
             f"{shown(odd)} is at a path that isn't UTF-8, which no source can carry, {NOTHING} Rename it to a path "
             "that's UTF-8."
         )
-    if envs := overlay.env_files(catalog, tree.files, submodules, received=True):
+    if envs := overlay.env_files(catalog, tree.files, received=True):
         listed, them = overlay.listed(envs)
         raise Refused(
             f"{listed} would reach the project as a .env, which is almost always a leaked secret, {NOTHING} Remove "

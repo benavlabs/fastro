@@ -795,3 +795,52 @@ def test_what_git_says_when_it_can_t_list_a_repo_is_read_with_replacement_charac
         listing(repo)
 
     assert str(refused.value) == f"{repo} isn't a git repository: {quoted}"
+
+
+def _embedded(repo: Path, path: str) -> None:
+    """A submodule at ``path`` as ``git submodule add`` leaves one: a repo checked out there, which git records as a
+    commit."""
+    (repo / path).mkdir(parents=True)
+    (repo / path / "inside.py").write_text("x\n")
+    _git(repo / path, "init", "-q")
+    _git(repo / path, "add", "-A")
+    _git(repo / path, "-c", "user.email=a@b", "-c", "user.name=a", "commit", "-qm", "x")
+    _git(repo, "add", path)
+
+
+@pytest.mark.parametrize("exported", [True, False])
+@pytest.mark.parametrize("untracked", [True, False])
+@pytest.mark.parametrize("checkout", ["repo", "empty", "file", "missing"])
+def test_a_submodule_isn_t_a_tracked_file_whatever_is_in_its_place(
+    tmp_path: Path, exported: bool, untracked: bool, checkout: str
+) -> None:
+    repo = _repo(tmp_path / "repo", {"app.py": ""})
+    _embedded(repo, "vendor/lib")
+    if checkout != "repo":
+        shutil.rmtree(repo / "vendor/lib")
+    if checkout == "empty":
+        (repo / "vendor/lib").mkdir()
+    elif checkout == "file":
+        (repo / "vendor/lib").write_text("x\n")
+
+    assert gitlinks(repo) == frozenset({"vendor/lib"})
+    assert tracked_files(repo, untracked=untracked, exported=exported) == (RepoPath("app.py"),)
+
+
+def test_a_path_one_side_of_a_merge_has_as_a_submodule_is_still_a_tracked_file(tmp_path: Path) -> None:
+    repo = _repo(tmp_path / "repo", {"notes.md": "x\n"})
+    blob = subprocess.run(
+        ["git", "-C", str(repo), "hash-object", "-w", "notes.md"], capture_output=True, text=True, check=True
+    ).stdout.strip()
+    entries = f"160000 {'1' * 40} 1\tnotes.md\n100644 {blob} 2\tnotes.md\n100644 {blob} 3\tnotes.md\n"
+    subprocess.run(["git", "-C", str(repo), "update-index", "--index-info"], input=entries, text=True, check=True)
+
+    assert tracked_files(repo) == (RepoPath("notes.md"),)
+
+
+def test_a_submodule_under_a_root_inside_the_work_tree_isn_t_a_tracked_file(tmp_path: Path) -> None:
+    repo = _repo(tmp_path / "repo", {"bp/app.py": "", "top.py": ""})
+    _embedded(repo, "bp/vendor/lib")
+
+    assert gitlinks(repo / "bp") == frozenset({"vendor/lib"})
+    assert tracked_files(repo / "bp") == (RepoPath("app.py"),)

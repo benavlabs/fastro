@@ -13,7 +13,7 @@ from typing import NoReturn
 import typer
 
 from .. import sync as syncing
-from ..apply import AttributesError, RepositoryError, export_subst, export_subst_in, gitlinks
+from ..apply import AttributesError, RepositoryError, export_subst, export_subst_in
 from ..engine import catalog_check, project
 from ..engine.blueprint import Blueprint, IncompatibleCatalog
 from ..engine.files import shown, utf8
@@ -101,8 +101,7 @@ def new(
     made = (catalog, selection, asked, chosen, name, target, origin, force)
     try:
         if source.kind == "path" and tree.commit is not None:
-            marked, submodules = partial(export_subst, tree.root), gitlinks(tree.root)
-            created = create(tree, *made, marked=marked, submodules=submodules)
+            created = create(tree, *made, marked=partial(export_subst, tree.root))
         elif source.kind == "path":
             created = create(tree, *made)
         else:

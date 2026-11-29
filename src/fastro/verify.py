@@ -16,7 +16,7 @@ from tempfile import mkdtemp
 
 from fastro import lint as linting
 from fastro import overlay
-from fastro.apply import ApplyError, apply, export_subst, gitlinks, tracked_files
+from fastro.apply import ApplyError, apply, export_subst, tracked_files
 from fastro.assembly import Unbuildable as Unbuildable
 from fastro.assembly import assemble
 from fastro.engine import catalog_check, envfile
@@ -121,7 +121,7 @@ def _readable(root: Path, catalog: Blueprint, tracked: Sequence[RepoPath]) -> No
             problem 6.1 refuses.
         OSError: the system won't let fastro resolve or open either file.
     """
-    if envs := overlay.env_files(catalog, tracked, gitlinks(root), received=True):
+    if envs := overlay.env_files(catalog, tracked, received=True):
         listed, them = overlay.listed(envs)
         raise Unbuildable(
             f"{REFUSED} {listed} would reach a project as a .env, which is almost always a leaked secret. Remove "

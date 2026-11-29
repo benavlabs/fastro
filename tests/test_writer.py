@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 from packaging.version import Version
 
-from fastro.apply import gitlinks, tracked_files
+from fastro.apply import tracked_files
 from fastro.engine import blueprint, lock
 from fastro.engine.blueprint import Blueprint
 from fastro.engine.lock import Provenance
@@ -410,27 +410,17 @@ def test_a_env_no_project_receives_isn_t_refused(tmp_path: Path) -> None:
     assert not (tmp_path / "acme" / ".fastro" / ".env").exists()
 
 
-def test_a_submodule_named_env_isn_t_taken_for_a_env(tmp_path: Path) -> None:
+def test_a_submodule_named_env_isn_t_taken_for_a_env_or_written(tmp_path: Path) -> None:
     tree, catalog = _source(tmp_path)
     (tree.root / "vendor" / ".env").mkdir(parents=True)
     _git(tree.root, "update-index", "--add", "--cacheinfo", f"160000,{'1' * 40},vendor/.env")
-    files = tracked_files(tree.root)
     selection = select(catalog, ("billing",))
 
-    with pytest.raises(Refused) as caught:
-        create(
-            Tree(tree.root, files, None),
-            catalog,
-            selection,
-            ("billing",),
-            {},
-            "acme",
-            tmp_path / "acme",
-            ORIGIN,
-            submodules=gitlinks(tree.root),
-        )
+    create(
+        Tree(tree.root, tracked_files(tree.root), None), catalog, selection, ("billing",), {}, "acme", tmp_path / "acme", ORIGIN
+    )
 
-    assert str(caught.value) == "'vendor/.env' is a directory in the source, so nothing was changed."
+    assert not (tmp_path / "acme" / "vendor").exists()
 
 
 def test_a_wiring_file_has_no_snapshot_so_a_file_under_its_base_path_doesn_t_clash(tmp_path: Path) -> None:
